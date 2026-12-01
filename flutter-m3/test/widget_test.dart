@@ -279,6 +279,10 @@ void main() {
       switch (call.method) {
         case 'isMaximized':
           return maximized;
+        case 'isFullScreen':
+          // window_manager checks this before startDragging() on Windows.
+          // Return a real bool instead of null from the mock channel.
+          return false;
         case 'maximize':
           maximized = true;
         case 'unmaximize':
