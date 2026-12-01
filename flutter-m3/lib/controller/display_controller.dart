@@ -6,10 +6,11 @@ import 'package:flutter/foundation.dart';
 import '../core/monitor.dart';
 import '../native/capture_worker.dart';
 import '../native/win32_api.dart';
+import 'display_model.dart';
 
-enum PreviewLayout { overview, focus }
+export 'display_model.dart' show PreviewLayout;
 
-class DisplayController extends ChangeNotifier {
+class DisplayController extends DisplayModel {
   Win32Api? _win;
   CaptureWorker? _worker;
   StreamSubscription<CaptureEvent>? _events;
@@ -36,21 +37,31 @@ class DisplayController extends ChangeNotifier {
   // interleave with a previous delayed cursor restoration / drag replay.
   Future<void> _inputTail = Future<void>.value();
 
+  @override
   List<MonitorInfo> get monitors => _monitors;
+  @override
   String? get activeMonitorId => _activeMonitorId;
+  @override
   ui.Image? frameFor(String id) => _frames[id];
+  @override
   String? issueFor(String id) => _errors[id];
+  @override
   Set<String> get pausedIds => _paused;
+  @override
   bool get recordingMode => _recordingMode;
+  @override
   bool get forceSafePreview => _forceSafePreview;
   bool get affinityAccepted => _affinityAccepted;
   bool get ready => _ready;
+  @override
   String? get startupError => _startupError;
   bool get supported => Platform.isWindows;
+  @override
   int get fps => _fps;
+  @override
   PreviewLayout get layout => _layout;
-  int get connectedCount => _monitors.length;
 
+  @override
   Future<void> start() async {
     if (_closed || _ready) return;
     if (!Platform.isWindows) {
@@ -190,6 +201,7 @@ class DisplayController extends ChangeNotifier {
     Future<void>.delayed(const Duration(milliseconds: 300), previous.dispose);
   }
 
+  @override
   void chooseMonitor(String id) {
     if (_monitors.any((m) => m.id == id)) {
       _activeMonitorId = id;
@@ -197,11 +209,13 @@ class DisplayController extends ChangeNotifier {
     }
   }
 
+  @override
   void changeLayout(PreviewLayout value) {
     _layout = value;
     notifyListeners();
   }
 
+  @override
   void changeFps(int value) {
     final next = value.clamp(2, 15);
     if (next == _fps) return;
@@ -210,6 +224,7 @@ class DisplayController extends ChangeNotifier {
     notifyListeners();
   }
 
+  @override
   void setRecordingMode(bool value) {
     if (_recordingMode == value) return;
     _recordingMode = value;
@@ -217,6 +232,7 @@ class DisplayController extends ChangeNotifier {
     notifyListeners();
   }
 
+  @override
   void setForceSafePreview(bool value) {
     if (_forceSafePreview == value) return;
     _forceSafePreview = value;
@@ -224,6 +240,7 @@ class DisplayController extends ChangeNotifier {
     notifyListeners();
   }
 
+  @override
   void detectNow() {
     _refreshMonitors();
     _updateProtection();
@@ -237,6 +254,7 @@ class DisplayController extends ChangeNotifier {
     return result;
   }
 
+  @override
   Future<void> action(List<DesktopPoint> points, int buttons) {
     if (points.isEmpty) return Future<void>.value();
     final api = _win;
@@ -246,6 +264,7 @@ class DisplayController extends ChangeNotifier {
     return _queueInput(() => api.clickOrDrag(points, buttons));
   }
 
+  @override
   Future<void> scrollAt(DesktopPoint point, double deltaY) {
     final api = _win;
     if (api == null) {

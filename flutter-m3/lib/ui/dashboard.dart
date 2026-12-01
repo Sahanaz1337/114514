@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-import '../controller/display_controller.dart';
+import '../controller/display_model.dart';
 import '../core/monitor.dart';
 import '../theme/app_theme.dart';
 import 'monitor_preview.dart';
@@ -13,7 +13,7 @@ class DashboardScreen extends StatefulWidget {
     required this.onThemeChanged,
   });
 
-  final DisplayController displays;
+  final DisplayModel displays;
   final bool isDark;
   final ValueChanged<bool> onThemeChanged;
 
@@ -131,7 +131,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
                 children: [
                   Column(crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text('实时显示器', style: t.textTheme.headlineSmall),
+                      Text(d.isPreview ? '示例显示器' : '实时显示器',
+                          style: t.textTheme.headlineSmall),
                       const SizedBox(height: 5),
                       Text('点击画面进行操作 · 鼠标拖拽会在松开后回放',
                         style: t.textTheme.bodyMedium?.copyWith(
@@ -228,6 +229,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
     return MonitorPreview(
       key: ValueKey(monitor.id),
       monitor: monitor,
+      isPreview: d.isPreview,
       image: d.frameFor(monitor.id),
       paused: d.pausedIds.contains(monitor.id),
       error: d.issueFor(monitor.id),
@@ -559,13 +561,14 @@ class _HeroCard extends StatelessWidget {
 
 class _MetricRow extends StatelessWidget {
   const _MetricRow({required this.displays});
-  final DisplayController displays;
+  final DisplayModel displays;
 
   @override
   Widget build(BuildContext context) {
     return LayoutBuilder(builder: (context, bounds) {
       final entries = [
-        (Icons.monitor_rounded, '显示器', '${displays.connectedCount} 台', '真实物理屏幕'),
+        (Icons.monitor_rounded, '显示器', '${displays.connectedCount} 台',
+            displays.isPreview ? '模拟显示器' : '真实物理屏幕'),
         (Icons.motion_photos_on_rounded, '预览速率', '${displays.fps} FPS', '兼容性优先'),
         (Icons.security_rounded, '画面保护', displays.recordingMode
             ? '录屏兼容' : '防套娃', '窗口安全排除'),

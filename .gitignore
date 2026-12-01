@@ -3,10 +3,10 @@ flutter-m3/.dart_tool/
 flutter-m3/.flutter-plugins*
 flutter-m3/.metadata
 flutter-m3/.packages
+flutter-m3/pubspec.lock
 flutter-m3/build/
 flutter-m3/windows/
 flutter-m3/linux/
-flutter-m3/macos/
 flutter-m3/android/
 flutter-m3/ios/
 flutter-m3/web/

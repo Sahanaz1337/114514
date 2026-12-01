@@ -10,6 +10,7 @@ class MonitorPreview extends StatefulWidget {
   const MonitorPreview({
     super.key,
     required this.monitor,
+    this.isPreview = false,
     required this.image,
     required this.paused,
     required this.error,
@@ -21,6 +22,7 @@ class MonitorPreview extends StatefulWidget {
   });
 
   final MonitorInfo monitor;
+  final bool isPreview;
   final ui.Image? image;
   final bool paused;
   final String? error;
@@ -219,7 +221,9 @@ class _MonitorPreviewState extends State<MonitorPreview> {
                                     ? '安全暂停'
                                     : widget.image == null
                                         ? '等待画面'
-                                        : '实时预览',
+                                        : widget.isPreview
+                                            ? '示例画面'
+                                            : '实时预览',
                                 active: !widget.paused && widget.image != null),
                           ),
                           Positioned(
