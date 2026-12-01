@@ -6,15 +6,18 @@ import 'package:flutter/foundation.dart';
 import '../core/monitor.dart';
 import '../native/capture_worker.dart';
 import '../native/win32_api.dart';
+import 'display_model.dart';
 
-enum PreviewLayout { overview, focus }
+export 'display_model.dart' show PreviewLayout;
 
-class DisplayController extends ChangeNotifier {
+class DisplayController extends DisplayModel {
   Win32Api? _win;
   CaptureWorker? _worker;
   StreamSubscription<CaptureEvent>? _events;
   Timer? _screenPoll;
   final Map<String, ui.Image> _frames = {};
+  final Map<String, ScreenFrame> _captureFrames = {};
+  int _frameRevision = 0;
   final Map<String, String> _errors = {};
   final Set<String> _decoding = {};
   final Map<String, int> _frameEpoch = {};
@@ -36,21 +39,33 @@ class DisplayController extends ChangeNotifier {
   // interleave with a previous delayed cursor restoration / drag replay.
   Future<void> _inputTail = Future<void>.value();
 
+  @override
   List<MonitorInfo> get monitors => _monitors;
+  @override
   String? get activeMonitorId => _activeMonitorId;
+  @override
   ui.Image? frameFor(String id) => _frames[id];
+  @override
+  ScreenFrame? captureFrameFor(String id) => _captureFrames[id];
+  @override
   String? issueFor(String id) => _errors[id];
+  @override
   Set<String> get pausedIds => _paused;
+  @override
   bool get recordingMode => _recordingMode;
+  @override
   bool get forceSafePreview => _forceSafePreview;
   bool get affinityAccepted => _affinityAccepted;
   bool get ready => _ready;
+  @override
   String? get startupError => _startupError;
   bool get supported => Platform.isWindows;
+  @override
   int get fps => _fps;
+  @override
   PreviewLayout get layout => _layout;
-  int get connectedCount => _monitors.length;
 
+  @override
   Future<void> start() async {
     if (_closed || _ready) return;
     if (!Platform.isWindows) {
@@ -93,6 +108,7 @@ class DisplayController extends ChangeNotifier {
         if (oldById[monitor.id] != null &&
             oldById[monitor.id] != monitor) {
           _retireImage(_frames.remove(monitor.id));
+          _captureFrames.remove(monitor.id);
           _errors.remove(monitor.id);
           // A pending asynchronous decode must not publish a stale frame.
           _frameEpoch[monitor.id] = (_frameEpoch[monitor.id] ?? 0) + 1;
@@ -106,6 +122,7 @@ class DisplayController extends ChangeNotifier {
       for (final id in _frames.keys.toList()) {
         if (!names.contains(id)) {
           _retireImage(_frames.remove(id));
+          _captureFrames.remove(id);
           _errors.remove(id);
           _frameEpoch[id] = (_frameEpoch[id] ?? 0) + 1;
         }
@@ -122,22 +139,26 @@ class DisplayController extends ChangeNotifier {
   void _updateProtection() {
     final api = _win;
     if (api == null) return;
-    final hwnd = api.ownWindowHandle();
-    _affinityAccepted =
-        api.setCaptureExclusion(hwnd, recordingMode: _recordingMode);
-    final rect = api.windowBounds(hwnd);
+    final windows = api.ownWindowHandles();
+    _affinityAccepted = windows.isNotEmpty;
     final newPaused = <String>{};
-    if (_recordingMode || !_affinityAccepted || _forceSafePreview || _monitors.length <= 1) {
-      if (rect != null) {
-        for (final m in _monitors) {
-          if (m.overlaps(rect)) newPaused.add(m.id);
+    for (final hwnd in windows) {
+      final accepted = api.setCaptureExclusion(hwnd, recordingMode: _recordingMode);
+      _affinityAccepted = _affinityAccepted && accepted;
+      if (_recordingMode || !accepted || _forceSafePreview || _monitors.length <= 1) {
+        final rect = api.windowBounds(hwnd);
+        if (rect != null) {
+          newPaused.addAll(_monitors.where((m) => m.overlaps(rect)).map((m) => m.id));
         }
-      } else if (_monitors.isNotEmpty) {
-        // Conservative fallback if Flutter's top-level window cannot be found.
-        newPaused.add(_monitors.first.id);
       }
     }
+    if (windows.isEmpty && _monitors.isNotEmpty) newPaused.add(_monitors.first.id);
     if (!setEquals(_paused, newPaused)) {
+      for (final id in newPaused.difference(_paused)) {
+        _captureFrames.remove(id);
+        _retireImage(_frames.remove(id));
+        _frameEpoch[id] = (_frameEpoch[id] ?? 0) + 1;
+      }
       _paused = newPaused;
       _configureCapture();
       notifyListeners();
@@ -172,6 +193,9 @@ class DisplayController extends ChangeNotifier {
             }
             final old = _frames[monitorId];
             _frames[monitorId] = decoded;
+            _captureFrames[monitorId] = (
+              revision: ++_frameRevision, width: width, height: height, data: data,
+            );
             _errors.remove(monitorId);
             notifyListeners();
             _retireImage(old);
@@ -190,6 +214,7 @@ class DisplayController extends ChangeNotifier {
     Future<void>.delayed(const Duration(milliseconds: 300), previous.dispose);
   }
 
+  @override
   void chooseMonitor(String id) {
     if (_monitors.any((m) => m.id == id)) {
       _activeMonitorId = id;
@@ -197,11 +222,13 @@ class DisplayController extends ChangeNotifier {
     }
   }
 
+  @override
   void changeLayout(PreviewLayout value) {
     _layout = value;
     notifyListeners();
   }
 
+  @override
   void changeFps(int value) {
     final next = value.clamp(2, 15);
     if (next == _fps) return;
@@ -210,6 +237,7 @@ class DisplayController extends ChangeNotifier {
     notifyListeners();
   }
 
+  @override
   void setRecordingMode(bool value) {
     if (_recordingMode == value) return;
     _recordingMode = value;
@@ -217,6 +245,7 @@ class DisplayController extends ChangeNotifier {
     notifyListeners();
   }
 
+  @override
   void setForceSafePreview(bool value) {
     if (_forceSafePreview == value) return;
     _forceSafePreview = value;
@@ -224,6 +253,7 @@ class DisplayController extends ChangeNotifier {
     notifyListeners();
   }
 
+  @override
   void detectNow() {
     _refreshMonitors();
     _updateProtection();
@@ -237,6 +267,7 @@ class DisplayController extends ChangeNotifier {
     return result;
   }
 
+  @override
   Future<void> action(List<DesktopPoint> points, int buttons) {
     if (points.isEmpty) return Future<void>.value();
     final api = _win;
@@ -246,6 +277,7 @@ class DisplayController extends ChangeNotifier {
     return _queueInput(() => api.clickOrDrag(points, buttons));
   }
 
+  @override
   Future<void> scrollAt(DesktopPoint point, double deltaY) {
     final api = _win;
     if (api == null) {
@@ -263,13 +295,15 @@ class DisplayController extends ChangeNotifier {
     // Re-enable ordinary capture when closing the app.
     final api = _win;
     if (api != null) {
-      final hwnd = api.ownWindowHandle();
-      if (hwnd != 0) api.setWindowDisplayAffinity(hwnd, 0);
+      for (final hwnd in api.ownWindowHandles()) {
+        api.setWindowDisplayAffinity(hwnd, 0);
+      }
     }
     for (final frame in _frames.values) {
       _retireImage(frame);
     }
     _frames.clear();
+    _captureFrames.clear();
     super.dispose();
   }
 }
