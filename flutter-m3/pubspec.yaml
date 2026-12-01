@@ -4,12 +4,17 @@ description: Flutter Material 3 Windows dual monitor preview and control, driver
 publish_to: none
 
 environment:
-  sdk: '>=3.4.0 <4.0.0'
+  sdk: '>=3.11.0 <4.0.0'
+  flutter: '>=3.41.0'
 
 dependencies:
   flutter:
     sdk: flutter
   ffi: ^2.1.4
+  desktop_multi_window: 0.3.1
+  shared_preferences: ^2.5.6
+  liquid_glass_widgets: 1.13.0
+  window_manager: 0.5.2
 
 dev_dependencies:
   flutter_test:

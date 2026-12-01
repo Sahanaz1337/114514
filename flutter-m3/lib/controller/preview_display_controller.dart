@@ -4,7 +4,7 @@ import '../core/monitor.dart';
 import 'display_model.dart';
 
 enum PreviewScenario {
-  dual('双屏'),
+  dual('双扩展屏'),
   single('单屏'),
   disconnected('无显示器'),
   captureFailed('捕获失败');
@@ -32,6 +32,15 @@ class PreviewDisplayController extends DisplayModel {
     primary: false,
   );
 
+  static const _third = MonitorInfo(
+    id: 'DEMO-3',
+    left: -1920,
+    top: 0,
+    width: 1920,
+    height: 1200,
+    primary: false,
+  );
+
   PreviewScenario _scenario = PreviewScenario.dual;
   PreviewLayout _layout = PreviewLayout.overview;
   String? _activeMonitorId = _secondary.id;
@@ -47,10 +56,8 @@ class PreviewDisplayController extends DisplayModel {
 
   @override
   List<MonitorInfo> get monitors => switch (_scenario) {
-        PreviewScenario.dual || PreviewScenario.captureFailed => const [
-            _primary,
-            _secondary
-          ],
+        PreviewScenario.dual => const [_primary, _secondary, _third],
+        PreviewScenario.captureFailed => const [_primary, _secondary],
         PreviewScenario.single => const [_primary],
         PreviewScenario.disconnected => const [],
       };

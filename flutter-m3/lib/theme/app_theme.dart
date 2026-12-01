@@ -1,8 +1,8 @@
 import 'package:flutter/material.dart';
 
 class AppTheme {
-  static const accent = Color(0xFF887CFF);
-  static const accentSky = Color(0xFF66C9FA);
+  static const accent = Color(0xFF326B5E);
+  static const accentSky = Color(0xFF87AD97);
 
   static TextStyle _weight(TextStyle? original, FontWeight weight) =>
       (original ?? const TextStyle()).copyWith(
@@ -36,9 +36,9 @@ class AppTheme {
     final scheme = ColorScheme.fromSeed(
       seedColor: accent,
       brightness: brightness,
-      primary: dark ? const Color(0xFFBCB3FF) : const Color(0xFF594BDE),
-      secondary: dark ? const Color(0xFF8BDAF7) : const Color(0xFF076A91),
-      surface: dark ? const Color(0xFF12151F) : const Color(0xFFFAFAFF),
+      primary: dark ? const Color(0xFF9ED2BD) : const Color(0xFF245C50),
+      secondary: dark ? const Color(0xFFADCDBD) : const Color(0xFF51665B),
+      surface: dark ? const Color(0xFF131B18) : const Color(0xFFFBFCF8),
     );
     final base = ThemeData(
       useMaterial3: true,
@@ -47,7 +47,7 @@ class AppTheme {
       visualDensity: VisualDensity.standard,
       splashFactory: InkRipple.splashFactory,
       scaffoldBackgroundColor:
-          dark ? const Color(0xFF0D111A) : const Color(0xFFF4F6FC),
+          dark ? const Color(0xFF101613) : const Color(0xFFF8FAF6),
     );
     final fonts = boldRoundedTypography(base.textTheme);
     const radius = BorderRadius.all(Radius.circular(22));
@@ -55,12 +55,12 @@ class AppTheme {
       textTheme: fonts,
       primaryTextTheme: boldRoundedTypography(base.primaryTextTheme),
       cardTheme: CardThemeData(
-        color: dark ? const Color(0xFF181D28) : Colors.white,
+        color: dark ? const Color(0xFF1B2420) : Colors.white,
         elevation: 0,
         shape: RoundedRectangleBorder(
           borderRadius: const BorderRadius.all(Radius.circular(28)),
           side: BorderSide(
-            color: dark ? const Color(0xFF343B49) : const Color(0xFFE5E9F4),
+            color: dark ? const Color(0xFF38443D) : const Color(0xFFDDE6DD),
           ),
         ),
       ),

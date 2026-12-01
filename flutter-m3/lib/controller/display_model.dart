@@ -6,6 +6,8 @@ import '../core/monitor.dart';
 
 enum PreviewLayout { overview, focus }
 
+typedef ScreenFrame = ({int revision, int width, int height, Uint8List data});
+
 abstract class DisplayModel extends ChangeNotifier {
   bool get isPreview => false;
   List<MonitorInfo> get monitors;
@@ -19,6 +21,7 @@ abstract class DisplayModel extends ChangeNotifier {
   PreviewLayout get layout;
 
   ui.Image? frameFor(String id);
+  ScreenFrame? captureFrameFor(String id) => null;
   String? issueFor(String id);
   Future<void> start();
   void chooseMonitor(String id);

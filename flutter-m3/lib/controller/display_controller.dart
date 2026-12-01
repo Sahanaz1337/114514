@@ -16,6 +16,8 @@ class DisplayController extends DisplayModel {
   StreamSubscription<CaptureEvent>? _events;
   Timer? _screenPoll;
   final Map<String, ui.Image> _frames = {};
+  final Map<String, ScreenFrame> _captureFrames = {};
+  int _frameRevision = 0;
   final Map<String, String> _errors = {};
   final Set<String> _decoding = {};
   final Map<String, int> _frameEpoch = {};
@@ -43,6 +45,8 @@ class DisplayController extends DisplayModel {
   String? get activeMonitorId => _activeMonitorId;
   @override
   ui.Image? frameFor(String id) => _frames[id];
+  @override
+  ScreenFrame? captureFrameFor(String id) => _captureFrames[id];
   @override
   String? issueFor(String id) => _errors[id];
   @override
@@ -104,6 +108,7 @@ class DisplayController extends DisplayModel {
         if (oldById[monitor.id] != null &&
             oldById[monitor.id] != monitor) {
           _retireImage(_frames.remove(monitor.id));
+          _captureFrames.remove(monitor.id);
           _errors.remove(monitor.id);
           // A pending asynchronous decode must not publish a stale frame.
           _frameEpoch[monitor.id] = (_frameEpoch[monitor.id] ?? 0) + 1;
@@ -117,6 +122,7 @@ class DisplayController extends DisplayModel {
       for (final id in _frames.keys.toList()) {
         if (!names.contains(id)) {
           _retireImage(_frames.remove(id));
+          _captureFrames.remove(id);
           _errors.remove(id);
           _frameEpoch[id] = (_frameEpoch[id] ?? 0) + 1;
         }
@@ -133,22 +139,26 @@ class DisplayController extends DisplayModel {
   void _updateProtection() {
     final api = _win;
     if (api == null) return;
-    final hwnd = api.ownWindowHandle();
-    _affinityAccepted =
-        api.setCaptureExclusion(hwnd, recordingMode: _recordingMode);
-    final rect = api.windowBounds(hwnd);
+    final windows = api.ownWindowHandles();
+    _affinityAccepted = windows.isNotEmpty;
     final newPaused = <String>{};
-    if (_recordingMode || !_affinityAccepted || _forceSafePreview || _monitors.length <= 1) {
-      if (rect != null) {
-        for (final m in _monitors) {
-          if (m.overlaps(rect)) newPaused.add(m.id);
+    for (final hwnd in windows) {
+      final accepted = api.setCaptureExclusion(hwnd, recordingMode: _recordingMode);
+      _affinityAccepted = _affinityAccepted && accepted;
+      if (_recordingMode || !accepted || _forceSafePreview || _monitors.length <= 1) {
+        final rect = api.windowBounds(hwnd);
+        if (rect != null) {
+          newPaused.addAll(_monitors.where((m) => m.overlaps(rect)).map((m) => m.id));
         }
-      } else if (_monitors.isNotEmpty) {
-        // Conservative fallback if Flutter's top-level window cannot be found.
-        newPaused.add(_monitors.first.id);
       }
     }
+    if (windows.isEmpty && _monitors.isNotEmpty) newPaused.add(_monitors.first.id);
     if (!setEquals(_paused, newPaused)) {
+      for (final id in newPaused.difference(_paused)) {
+        _captureFrames.remove(id);
+        _retireImage(_frames.remove(id));
+        _frameEpoch[id] = (_frameEpoch[id] ?? 0) + 1;
+      }
       _paused = newPaused;
       _configureCapture();
       notifyListeners();
@@ -183,6 +193,9 @@ class DisplayController extends DisplayModel {
             }
             final old = _frames[monitorId];
             _frames[monitorId] = decoded;
+            _captureFrames[monitorId] = (
+              revision: ++_frameRevision, width: width, height: height, data: data,
+            );
             _errors.remove(monitorId);
             notifyListeners();
             _retireImage(old);
@@ -282,13 +295,15 @@ class DisplayController extends DisplayModel {
     // Re-enable ordinary capture when closing the app.
     final api = _win;
     if (api != null) {
-      final hwnd = api.ownWindowHandle();
-      if (hwnd != 0) api.setWindowDisplayAffinity(hwnd, 0);
+      for (final hwnd in api.ownWindowHandles()) {
+        api.setWindowDisplayAffinity(hwnd, 0);
+      }
     }
     for (final frame in _frames.values) {
       _retireImage(frame);
     }
     _frames.clear();
+    _captureFrames.clear();
     super.dispose();
   }
 }
