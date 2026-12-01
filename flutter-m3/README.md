@@ -1,0 +1,37 @@
+# Dual Screen Studio — Flutter Material 3 v0.5
+
+这是 Windows 10/11 x64 Flutter Material 3 完整源码工程（`pubspec.yaml`、`lib/`、`test/`、`scripts/`）。如果它位于升级包 `flutter-m3/` 目录中，请使用上一级的 **`build-and-run-m3.cmd`**，确保新 exe 被输出到旧工程旁的 `dist\DualScreenStudio_M3\`，而不是误启动 Rust Win32 的 `dual-screen-console-*.exe`。
+
+## M3 UI
+
+- `ThemeData(useMaterial3: true)`，深浅色 `ColorScheme`、圆角卡片、导航栏、分段按钮。
+- 15 项 TextTheme 字重至少 w700，中文 `Microsoft YaHei UI`；标题 w800/w900。
+- 主屏 + 扩展屏预览、聚焦、2–15 FPS 兼容模式、鼠标操作和只读显示器检测。
+- 安全优先：默认不捕获控制窗口所在屏幕以防无限套娃，扩展屏仍正常捕获。
+
+## 直接在 Flutter 工程构建
+
+```powershell
+.\build-windows.cmd
+```
+
+仅源码验证（不能代替 Windows 实测）：
+
+```powershell
+flutter create --platforms=windows --project-name=m3_dual_screen .
+flutter pub get
+flutter analyze
+flutter test
+```
+
+Windows Release 输出：`dist\DualScreenStudio_M3\DualScreenStudio_M3.exe`（含完整 Flutter dll/data 目录）。请遵守 Windows 权限和受保护画面的限制。
+
+## 实现细节
+
+- Flutter UI 与用户态 Win32 调用由 Dart FFI 连接，不安装驱动/服务，不修改 Windows 显示设置。
+- 捕获在独立 isolate 使用 `EnumDisplayMonitors` / `CreateDIBSection` / `StretchBlt`；操作由 `SetCursorPos` 与 `SendInput` 完成。
+- 连续输入被序列化；监视器或预览暂停改变时只重建受影响的 GDI 捕获 session。
+- `SetWindowDisplayAffinity` 用于尝试排除控制窗口，但 GDI/录屏软件不保证全部遵守，默认额外暂停窗口所在屏幕。
+- 当 Windows 只枚举到一块屏幕时，不虚构扩展屏。先 `Win + P → 扩展`。
+
+**验证**：静态结构和坐标参考测试通过；本环境无法运行 Windows Flutter/MSVC/HDMI，不能保证 Windows Release 已通过。详见 `QA_STATUS.md`。

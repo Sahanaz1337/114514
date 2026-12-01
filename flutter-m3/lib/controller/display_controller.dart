@@ -1,0 +1,275 @@
+import 'dart:async';
+import 'dart:io';
+import 'dart:ui' as ui;
+
+import 'package:flutter/foundation.dart';
+import '../core/monitor.dart';
+import '../native/capture_worker.dart';
+import '../native/win32_api.dart';
+
+enum PreviewLayout { overview, focus }
+
+class DisplayController extends ChangeNotifier {
+  Win32Api? _win;
+  CaptureWorker? _worker;
+  StreamSubscription<CaptureEvent>? _events;
+  Timer? _screenPoll;
+  final Map<String, ui.Image> _frames = {};
+  final Map<String, String> _errors = {};
+  final Set<String> _decoding = {};
+  final Map<String, int> _frameEpoch = {};
+  Set<String> _paused = {};
+  List<MonitorInfo> _monitors = const [];
+  String? _activeMonitorId;
+  bool _closed = false;
+  bool _ready = false;
+  bool _recordingMode = false;
+  // Safety first: the window hosting the control panel is not captured by
+  // default, even when WDA_EXCLUDEFROMCAPTURE reports success. GDI/screen
+  // recorders do not all honor the exclusion policy consistently.
+  bool _forceSafePreview = true;
+  bool _affinityAccepted = false;
+  String? _startupError;
+  int _fps = 10;
+  PreviewLayout _layout = PreviewLayout.overview;
+  // Windows exposes one shared cursor. Queue gestures so a second click cannot
+  // interleave with a previous delayed cursor restoration / drag replay.
+  Future<void> _inputTail = Future<void>.value();
+
+  List<MonitorInfo> get monitors => _monitors;
+  String? get activeMonitorId => _activeMonitorId;
+  ui.Image? frameFor(String id) => _frames[id];
+  String? issueFor(String id) => _errors[id];
+  Set<String> get pausedIds => _paused;
+  bool get recordingMode => _recordingMode;
+  bool get forceSafePreview => _forceSafePreview;
+  bool get affinityAccepted => _affinityAccepted;
+  bool get ready => _ready;
+  String? get startupError => _startupError;
+  bool get supported => Platform.isWindows;
+  int get fps => _fps;
+  PreviewLayout get layout => _layout;
+  int get connectedCount => _monitors.length;
+
+  Future<void> start() async {
+    if (_closed || _ready) return;
+    if (!Platform.isWindows) {
+      _startupError = '当前系统不是 Windows。请在 Windows 10/11 构建运行。';
+      notifyListeners();
+      return;
+    }
+    try {
+      _win = Win32Api();
+      _refreshMonitors();
+      _worker = CaptureWorker();
+      await _worker!.start();
+      if (_closed) return;
+      _events = _worker!.events.listen(_onCaptureEvent);
+      _ready = true;
+      _updateProtection();
+      // Always start streaming even when capture exclusion already succeeds.
+      _configureCapture();
+      _screenPoll = Timer.periodic(const Duration(seconds: 2), (_) {
+        if (_closed) return;
+        _refreshMonitors();
+        _updateProtection();
+      });
+      notifyListeners();
+    } catch (e) {
+      _startupError = 'Windows 初始化失败：$e';
+      notifyListeners();
+    }
+  }
+
+  void _refreshMonitors() {
+    final api = _win;
+    if (api == null) return;
+    try {
+      final found = api.monitors();
+      if (listEquals(found, _monitors)) return;
+      final oldById = {for (final monitor in _monitors) monitor.id: monitor};
+      _monitors = found;
+      for (final monitor in found) {
+        if (oldById[monitor.id] != null &&
+            oldById[monitor.id] != monitor) {
+          _retireImage(_frames.remove(monitor.id));
+          _errors.remove(monitor.id);
+          // A pending asynchronous decode must not publish a stale frame.
+          _frameEpoch[monitor.id] = (_frameEpoch[monitor.id] ?? 0) + 1;
+        }
+      }
+      if (!found.any((m) => m.id == _activeMonitorId)) {
+        _activeMonitorId = found.where((m) => !m.primary).firstOrNull?.id ??
+            found.firstOrNull?.id;
+      }
+      final names = found.map((m) => m.id).toSet();
+      for (final id in _frames.keys.toList()) {
+        if (!names.contains(id)) {
+          _retireImage(_frames.remove(id));
+          _errors.remove(id);
+          _frameEpoch[id] = (_frameEpoch[id] ?? 0) + 1;
+        }
+      }
+      _startupError = null;
+      _configureCapture();
+      notifyListeners();
+    } catch (e) {
+      _startupError = '显示器重新检测失败：$e';
+      notifyListeners();
+    }
+  }
+
+  void _updateProtection() {
+    final api = _win;
+    if (api == null) return;
+    final hwnd = api.ownWindowHandle();
+    _affinityAccepted =
+        api.setCaptureExclusion(hwnd, recordingMode: _recordingMode);
+    final rect = api.windowBounds(hwnd);
+    final newPaused = <String>{};
+    if (_recordingMode || !_affinityAccepted || _forceSafePreview || _monitors.length <= 1) {
+      if (rect != null) {
+        for (final m in _monitors) {
+          if (m.overlaps(rect)) newPaused.add(m.id);
+        }
+      } else if (_monitors.isNotEmpty) {
+        // Conservative fallback if Flutter's top-level window cannot be found.
+        newPaused.add(_monitors.first.id);
+      }
+    }
+    if (!setEquals(_paused, newPaused)) {
+      _paused = newPaused;
+      _configureCapture();
+      notifyListeners();
+    }
+  }
+
+  void _configureCapture() => _worker?.configure(_monitors, _paused, _fps);
+
+  void _onCaptureEvent(CaptureEvent event) {
+    if (_closed) return;
+    switch (event) {
+      case CaptureFailure(:final monitorId, :final message):
+        _errors[monitorId] = message;
+        notifyListeners();
+      case CaptureFrame(:final monitorId, :final width, :final height, :final data):
+        if (!_monitors.any((m) => m.id == monitorId) ||
+            _paused.contains(monitorId) || _decoding.contains(monitorId)) {
+          return;
+        }
+        _decoding.add(monitorId);
+        final frameEpoch = _frameEpoch[monitorId] ?? 0;
+        try {
+          ui.decodeImageFromPixels(data, width, height,
+              ui.PixelFormat.bgra8888, (ui.Image decoded) {
+            _decoding.remove(monitorId);
+            if (_closed ||
+                (_frameEpoch[monitorId] ?? 0) != frameEpoch ||
+                _paused.contains(monitorId) ||
+                !_monitors.any((m) => m.id == monitorId)) {
+              decoded.dispose();
+              return;
+            }
+            final old = _frames[monitorId];
+            _frames[monitorId] = decoded;
+            _errors.remove(monitorId);
+            notifyListeners();
+            _retireImage(old);
+          });
+        } catch (e) {
+          _decoding.remove(monitorId);
+          _errors[monitorId] = '画面解码失败：$e';
+          notifyListeners();
+        }
+    }
+  }
+
+  void _retireImage(ui.Image? previous) {
+    if (previous == null) return;
+    // Do not dispose an image until the frame that referenced it is painted.
+    Future<void>.delayed(const Duration(milliseconds: 300), previous.dispose);
+  }
+
+  void chooseMonitor(String id) {
+    if (_monitors.any((m) => m.id == id)) {
+      _activeMonitorId = id;
+      notifyListeners();
+    }
+  }
+
+  void changeLayout(PreviewLayout value) {
+    _layout = value;
+    notifyListeners();
+  }
+
+  void changeFps(int value) {
+    final next = value.clamp(2, 15);
+    if (next == _fps) return;
+    _fps = next;
+    _configureCapture();
+    notifyListeners();
+  }
+
+  void setRecordingMode(bool value) {
+    if (_recordingMode == value) return;
+    _recordingMode = value;
+    _updateProtection();
+    notifyListeners();
+  }
+
+  void setForceSafePreview(bool value) {
+    if (_forceSafePreview == value) return;
+    _forceSafePreview = value;
+    _updateProtection();
+    notifyListeners();
+  }
+
+  void detectNow() {
+    _refreshMonitors();
+    _updateProtection();
+  }
+
+  Future<void> _queueInput(Future<void> Function() command) {
+    final result = _inputTail.then((_) => command());
+    // Keep the serialization tail alive even if this one action fails. The
+    // returned result still propagates the error to the UI snackbar.
+    _inputTail = result.then<void>((_) {}, onError: (Object _, StackTrace __) {});
+    return result;
+  }
+
+  Future<void> action(List<DesktopPoint> points, int buttons) {
+    if (points.isEmpty) return Future<void>.value();
+    final api = _win;
+    if (api == null) {
+      return Future<void>.error(StateError('Windows 输入层还未就绪'));
+    }
+    return _queueInput(() => api.clickOrDrag(points, buttons));
+  }
+
+  Future<void> scrollAt(DesktopPoint point, double deltaY) {
+    final api = _win;
+    if (api == null) {
+      return Future<void>.error(StateError('Windows 输入层还未就绪'));
+    }
+    return _queueInput(() => api.wheelAt(point, deltaY));
+  }
+
+  @override
+  void dispose() {
+    _closed = true;
+    _screenPoll?.cancel();
+    _events?.cancel();
+    _worker?.dispose();
+    // Re-enable ordinary capture when closing the app.
+    final api = _win;
+    if (api != null) {
+      final hwnd = api.ownWindowHandle();
+      if (hwnd != 0) api.setWindowDisplayAffinity(hwnd, 0);
+    }
+    for (final frame in _frames.values) {
+      _retireImage(frame);
+    }
+    _frames.clear();
+    super.dispose();
+  }
+}
