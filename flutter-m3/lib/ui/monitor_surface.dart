@@ -29,6 +29,9 @@ class MonitorSurface extends StatefulWidget {
 class _MonitorSurfaceState extends State<MonitorSurface> {
   final List<DesktopPoint> _dragPath = [];
   final List<Offset> _dragVisual = [];
+  // A purely visual, independent pointer inside the main-screen preview.
+  // It never creates a new HDMI window or a second Windows system cursor.
+  final ValueNotifier<Offset?> _virtualCursor = ValueNotifier<Offset?>(null);
   int? _pointerId;
   int _pressedButtons = 0;
   Size _lastSize = Size.zero;
@@ -39,7 +42,22 @@ class _MonitorSurfaceState extends State<MonitorSurface> {
         viewport: _lastSize,
       );
 
+  void _trackVirtualCursor(Offset local) {
+    if (!widget.enabled || _point(local) == null) return;
+    if (_virtualCursor.value != local) {
+      // The preview cursor repaints independently of the full M3 dashboard.
+      _virtualCursor.value = local;
+    }
+  }
+
+  @override
+  void dispose() {
+    _virtualCursor.dispose();
+    super.dispose();
+  }
+
   void _pointerDown(PointerDownEvent event) {
+    _trackVirtualCursor(event.localPosition);
     if (!widget.enabled || _pointerId != null) return;
     final pt = _point(event.localPosition);
     if (pt == null) return;
@@ -56,6 +74,7 @@ class _MonitorSurfaceState extends State<MonitorSurface> {
   }
 
   void _pointerMove(PointerMoveEvent event) {
+    _trackVirtualCursor(event.localPosition);
     if (!widget.enabled || event.pointer != _pointerId) return;
     final pt = _point(event.localPosition);
     if (pt == null || _dragPath.isEmpty) return;
@@ -72,6 +91,7 @@ class _MonitorSurfaceState extends State<MonitorSurface> {
   }
 
   void _pointerUp(PointerUpEvent event) {
+    _trackVirtualCursor(event.localPosition);
     if (event.pointer != _pointerId) return;
     final end = _point(event.localPosition);
     final points = List<DesktopPoint>.of(_dragPath);
@@ -100,6 +120,7 @@ class _MonitorSurfaceState extends State<MonitorSurface> {
 
   void _scroll(PointerSignalEvent event) {
     if (!widget.enabled || event is! PointerScrollEvent) return;
+    _trackVirtualCursor(event.localPosition);
     final p = _point(event.localPosition);
     if (p != null) widget.onScroll(p, event.scrollDelta.dy);
   }
@@ -109,9 +130,13 @@ class _MonitorSurfaceState extends State<MonitorSurface> {
         builder: (context, constraints) {
           _lastSize = constraints.biggest;
           return MouseRegion(
+            // Hide the shared OS cursor only while it is over this preview.
+            // The drawn pointer remains visible in the preview after exit.
             cursor: widget.enabled
-                ? SystemMouseCursors.precise
+                ? SystemMouseCursors.none
                 : SystemMouseCursors.basic,
+            onEnter: (event) => _trackVirtualCursor(event.localPosition),
+            onHover: (event) => _trackVirtualCursor(event.localPosition),
             child: Listener(
               behavior: HitTestBehavior.opaque,
               onPointerDown: _pointerDown,
@@ -131,6 +156,25 @@ class _MonitorSurfaceState extends State<MonitorSurface> {
                         painter: _DragPainter(
                           List.of(_dragVisual),
                           Theme.of(context).colorScheme.primary,
+                        ),
+                      ),
+                    ),
+                  if (widget.enabled)
+                    Positioned.fill(
+                      child: IgnorePointer(
+                        child: RepaintBoundary(
+                          child: ValueListenableBuilder<Offset?>(
+                            valueListenable: _virtualCursor,
+                            builder: (context, position, _) {
+                              if (position == null) {
+                                return const SizedBox.shrink();
+                              }
+                              return CustomPaint(
+                                key: const ValueKey('virtual-mouse-pointer'),
+                                painter: _VirtualCursorPainter(position),
+                              );
+                            },
+                          ),
                         ),
                       ),
                     ),
@@ -167,4 +211,47 @@ class _DragPainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant _DragPainter old) =>
       old.points != points || old.color != color;
+}
+
+/// High-contrast arrow, always drawn only inside the control-preview widget.
+/// The shape has zero layout size impact and does not intercept hit testing.
+class _VirtualCursorPainter extends CustomPainter {
+  const _VirtualCursorPainter(this.position);
+
+  final Offset position;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final arrow = Path()
+      ..moveTo(position.dx, position.dy)
+      ..lineTo(position.dx + 1, position.dy + 21)
+      ..lineTo(position.dx + 6, position.dy + 16)
+      ..lineTo(position.dx + 10, position.dy + 25)
+      ..lineTo(position.dx + 14, position.dy + 23)
+      ..lineTo(position.dx + 10, position.dy + 14)
+      ..lineTo(position.dx + 18, position.dy + 14)
+      ..close();
+
+    canvas.drawShadow(arrow, const Color(0xB0000000), 3, true);
+    canvas.drawPath(
+      arrow,
+      Paint()
+        ..color = Colors.white
+        ..style = PaintingStyle.fill
+        ..isAntiAlias = true,
+    );
+    canvas.drawPath(
+      arrow,
+      Paint()
+        ..color = const Color(0xFF141B1B)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.7
+        ..strokeJoin = StrokeJoin.round
+        ..isAntiAlias = true,
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant _VirtualCursorPainter old) =>
+      old.position != position;
 }
