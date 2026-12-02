@@ -49,6 +49,7 @@ class Win32MessageMouse {
   bool get isHeld => _heldHandle != 0;
 
   static const _wmMove = 0x0200;
+  static const _wmWheel = 0x020a;
   static const _wmLeftDown = 0x0201;
   static const _wmLeftUp = 0x0202;
   static const _wmRightDown = 0x0204;
@@ -151,6 +152,18 @@ class Win32MessageMouse {
     _heldButton = 0;
     _lastPoint = null;
     _post(hwnd, upMessage(buttons), 0, point);
+  }
+
+  void wheel(DesktopPoint point, double deltaY) {
+    if (deltaY == 0) return;
+    final hwnd = _targetAt(point);
+    final wheelDelta = deltaY > 0 ? -120 : 120;
+    final wheelWparam = (wheelDelta & 0xffff) << 16;
+    // WM_MOUSEWHEEL uses SCREEN coordinates in lParam, unlike click messages.
+    if (_postMessage(hwnd, _wmWheel, wheelWparam,
+        coordinateParam(point.x, point.y)) == 0) {
+      throw StateError('Virtual wheel message rejected: ${api.getLastError()}');
+    }
   }
 
   void cancel() {
