@@ -2,7 +2,6 @@ import 'dart:io';
 
 import 'package:desktop_multi_window/desktop_multi_window.dart';
 import 'package:flutter/material.dart';
-import 'package:liquid_glass_widgets/liquid_glass_widgets.dart';
 import 'package:window_manager/window_manager.dart';
 
 import 'controller/display_controller.dart';
@@ -47,15 +46,12 @@ Future<void> main() async {
       : DisplayController();
   final windows = ScreenWindows(current, displays);
   await current.setWindowMethodHandler(windows.handle);
-  await LiquidGlassWidgets.initialize();
+  // Plain Material 3 avoids third-party GPU shader work on Windows.
   runApp(
-    LiquidGlassWidgets.wrap(
-      brightnessResolver: Theme.maybeBrightnessOf,
-      child: MaterialDualScreenApp(
-        displays: displays,
-        onOpen: windows.open,
-        windowsChrome: true,
-      ),
+    MaterialDualScreenApp(
+      displays: displays,
+      onOpen: windows.open,
+      windowsChrome: true,
     ),
   );
 }
