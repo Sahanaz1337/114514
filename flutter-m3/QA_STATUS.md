@@ -1,3 +1,24 @@
+# QA：v0.5.4 独立虚拟指针与不卡顿链路（2026-12-02）
+
+| 检查 | 状态 | 具体证据/限制 |
+|---|---|---|
+| 预览内绘制独立光标 | SOURCE VERIFIED | MonitorSurface 内 MouseRegion + ValueNotifier + RepaintBoundary |
+| 不增加新窗口、不改变 M3 控件布局 | SOURCE VERIFIED | 仅在现有扩展屏预览 Stack 中添加 IgnorePointer 画层 |
+| 鼠标事件异步执行 | SOURCE VERIFIED | WindowsInputWorker 使用独立 Isolate.spawn，主 Flutter 控制器不再直接执行 SendInput |
+| 拖拽路径长度限制和还原光标 | SOURCE VERIFIED | sampleDragPath ≤24，移动延迟 5ms、恢复等待 75ms |
+| 静止画面过滤与定期强刷 | SOURCE VERIFIED | FrameChangeFilter 逐屏采样比较，最大静止间隔 500ms |
+| 帧过滤测试 | TEST ADDED, NOT RUN | 5 项 Dart 测试 |
+| 虚拟指针 Widget 测试 | TEST ADDED, NOT RUN | 2 项 Flutter test Widgets |
+| 输入 worker & 拖拽测试 | TEST ADDED, NOT RUN | 4 项 Dart 测试 |
+| Windows Flutter analyze / test / Release Build | NOT RUN | 运行环境没有 Flutter SDK / MSVC |
+| 实体 HDMI 30 分钟运行、GPU 平滑性与输入 | NOT VERIFIED | 必须在 Windows 双屏主机验收 |
+| 原 8 个 PR #1 UI 文件 | PRESERVED EXCEPT 1 | 只改 MonitorSurface 添加虚拟箭头叠层；其他 UI 文件布局未改 |
+| 原生第二个独立硬件鼠标光标 | NOT SUPPORTED | Windows 用户态共享同一光标；本版是预览内图形虚拟指针 |
+
+**不要把 SOURCE VERIFIED、TEST ADDED 写成 Windows 功能已验收。** GDI 实时捕获仍限 8 FPS；要获得接近原生 60 FPS 的流畅度需要另行引入可靠的 GPU 采集路径并实测。
+
+---
+
 # QA：v0.5.3 性能隔离修复（2026-12-02）
 
 | 检查 | 状态 | 证据 |
