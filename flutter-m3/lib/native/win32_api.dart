@@ -7,6 +7,7 @@ import 'dart:typed_data';
 
 import 'package:ffi/ffi.dart';
 import '../core/monitor.dart';
+import 'capture_source.dart';
 
 final class WinRect extends Struct {
   @Int32()
@@ -538,7 +539,7 @@ class Win32Api {
   }
 }
 
-class Win32GdiCaptureSession {
+class Win32GdiCaptureSession implements CaptureSource {
   Win32GdiCaptureSession(this.api, this.monitor,
       {int maxWidth = 960, int maxHeight = 600}) {
     final scale = [
