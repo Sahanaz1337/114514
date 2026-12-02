@@ -373,6 +373,22 @@ class Win32Api {
     return (_leftDown, _leftUp);
   }
 
+  /// Bound a long drag replay to at most 24 positions while preserving the
+  /// first/last targets and spacing samples across the entire path.
+  static List<DesktopPoint> sampleDragPath(
+    List<DesktopPoint> points, {int maxSamples = 24}
+  ) {
+    if (maxSamples < 2 || points.length <= maxSamples) return points;
+    final result = <DesktopPoint>[points.first];
+    final length = points.length - 1;
+    for (var step = 1; step < maxSamples - 1; step++) {
+      final index = (step * length / (maxSamples - 1)).round();
+      result.add(points[index]);
+    }
+    result.add(points.last);
+    return result;
+  }
+
   Future<void> clickOrDrag(List<DesktopPoint> points, int buttons) async {
     if (points.isEmpty) return;
     final windows = _ownWindowBounds();
@@ -391,13 +407,13 @@ class Win32Api {
       _mouseEvent(down);
       buttonHeld = true;
       if (points.length > 1) {
-        for (final point in points.skip(1)) {
+        for (final point in sampleDragPath(points).skip(1)) {
           if (setCursorPos(point.x, point.y) == 0) {
             throw StateError('SetCursorPos failed: ${getLastError()}');
           }
           finalPoint = point;
-          // Gentle replay: not a truly independent second system cursor.
-          await Future<void>.delayed(const Duration(milliseconds: 9));
+          // Replay is bounded and runs in the input isolate, never on UI.
+          await Future<void>.delayed(const Duration(milliseconds: 5));
         }
       }
     } finally {
@@ -426,7 +442,7 @@ class Win32Api {
 
   Future<void> _restoreCursor(DesktopPoint? original, DesktopPoint last) async {
     if (original == null) return;
-    await Future<void>.delayed(const Duration(milliseconds: 145));
+    await Future<void>.delayed(const Duration(milliseconds: 75));
     final now = cursorPosition();
     // Respect a user's intentional cursor movement while input is replayed.
     if (now != null && (now.x - last.x).abs() <= 3 &&
