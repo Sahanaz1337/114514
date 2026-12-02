@@ -595,7 +595,9 @@ class Win32GdiCaptureSession implements CaptureSource {
 
   final Win32Api api;
   final MonitorInfo monitor;
+  @override
   late final int width;
+  @override
   late final int height;
   late final int screenDC;
   late final int memoryDC;
@@ -604,6 +606,7 @@ class Win32GdiCaptureSession implements CaptureSource {
   late final Pointer<Uint8> pixels;
   bool disposed = false;
 
+  @override
   Uint8List capture({bool copyPixels = true}) {
     if (disposed) throw StateError('capture session disposed');
     // Downsample directly in GDI; avoid 4K raw frame transfers to Flutter UI.
@@ -622,6 +625,7 @@ class Win32GdiCaptureSession implements CaptureSource {
     return copyPixels ? Uint8List.fromList(nativePixels) : nativePixels;
   }
 
+  @override
   void dispose() {
     if (disposed) return;
     disposed = true;
