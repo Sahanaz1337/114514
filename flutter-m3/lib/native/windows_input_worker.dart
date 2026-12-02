@@ -156,7 +156,7 @@ void _inputWorkerEntry(SendPort output) {
       return;
     }
     final id = message[1] as int;
-    queue = queue.then((_) async {
+    queue = queue.then<void>((_) async {
       try {
         switch (message[0]) {
           case 'gesture':
