@@ -282,7 +282,9 @@ class Win32WindowRouteBackend implements WindowRouteBackend {
     final needed = calloc<Uint32>();
     try {
       if (_enumProcesses(pids, capacity * sizeOf<Uint32>(), needed) == 0) {
-        return super.existingProcessIds();
+        // This class *implements* WindowRouteBackend; it does not inherit
+        // a concrete super method. Fall back to visible-window PID discovery.
+        return {for (final window in windows()) window.processId};
       }
       final count = (needed.value ~/ sizeOf<Uint32>()).clamp(0, capacity);
       return {
