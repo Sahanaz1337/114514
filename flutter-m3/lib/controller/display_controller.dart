@@ -211,7 +211,9 @@ class DisplayController extends DisplayModel {
 
   void _onCaptureEvent(CaptureEvent event) {
     if (_closed || !_liveCaptureEnabled) {
-      if (event is CaptureFrame) _worker?.acknowledge(event.monitorId);
+      if (event is CaptureFrame) {
+        _worker?.acknowledge(event.monitorId);
+      }
       return;
     }
     switch (event) {
