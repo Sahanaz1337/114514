@@ -28,6 +28,11 @@ class DisplayController extends DisplayModel {
   // same rate as an independently controlled screen window.
   final Map<String, int> _lastThumbnailDecodeMs = {};
   static const _thumbnailIntervalMs = 300;
+
+  @visibleForTesting
+  static bool thumbnailDecodeDue(int? previousMs, int currentMs) =>
+      previousMs == null ||
+      currentMs - previousMs >= _thumbnailIntervalMs;
   Set<String> _paused = {};
   List<MonitorInfo> _monitors = const [];
   String? _activeMonitorId;
@@ -238,8 +243,7 @@ class DisplayController extends DisplayModel {
         final now = DateTime.now().millisecondsSinceEpoch;
         final previous = _lastThumbnailDecodeMs[monitorId];
         if (_decoding.contains(monitorId) ||
-            (previous != null &&
-                now - previous < _thumbnailIntervalMs)) {
+            !thumbnailDecodeDue(previous, now)) {
           _worker?.acknowledge(monitorId);
           return;
         }
