@@ -2,6 +2,8 @@ import 'dart:io';
 
 import 'package:desktop_multi_window/desktop_multi_window.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:liquid_glass_widgets/liquid_glass_widgets.dart';
 import 'package:window_manager/window_manager.dart';
 
 import 'controller/display_controller.dart';
@@ -46,12 +48,15 @@ Future<void> main() async {
       : DisplayController();
   final windows = ScreenWindows(current, displays);
   await current.setWindowMethodHandler(windows.handle);
-  // Plain Material 3 avoids third-party GPU shader work on Windows.
+  await LiquidGlassWidgets.initialize();
   runApp(
-    MaterialDualScreenApp(
-      displays: displays,
-      onOpen: windows.open,
-      windowsChrome: true,
+    LiquidGlassWidgets.wrap(
+      brightnessResolver: Theme.maybeBrightnessOf,
+      child: MaterialDualScreenApp(
+        displays: displays,
+        onOpen: windows.open,
+        windowsChrome: true,
+      ),
     ),
   );
 }
@@ -73,9 +78,34 @@ class MaterialDualScreenApp extends StatefulWidget {
 }
 
 class _MaterialDualScreenAppState extends State<MaterialDualScreenApp> {
+  final _snackbarKey = GlobalKey<ScaffoldMessengerState>();
+
+  bool _handleSafetyShortcut(KeyEvent event) {
+    if (event is! KeyDownEvent ||
+        event.logicalKey != LogicalKeyboardKey.keyL) {
+      return false;
+    }
+    final keyboard = HardwareKeyboard.instance;
+    if (!keyboard.isControlPressed || !keyboard.isShiftPressed) {
+      return false;
+    }
+    final enabled = !widget.displays.liveCaptureEnabled;
+    widget.displays.setLiveCaptureEnabled(enabled);
+    final messenger = _snackbarKey.currentState;
+    messenger?.hideCurrentSnackBar();
+    messenger?.showSnackBar(
+      SnackBar(
+        content: Text(enabled ? '实时画面已开启' : '实时画面已暂停'),
+        duration: const Duration(seconds: 2),
+      ),
+    );
+    return true;
+  }
+
   @override
   void initState() {
     super.initState();
+    HardwareKeyboard.instance.addHandler(_handleSafetyShortcut);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) widget.displays.start();
     });
@@ -83,6 +113,7 @@ class _MaterialDualScreenAppState extends State<MaterialDualScreenApp> {
 
   @override
   void dispose() {
+    HardwareKeyboard.instance.removeHandler(_handleSafetyShortcut);
     widget.displays.dispose();
     super.dispose();
   }
@@ -92,6 +123,7 @@ class _MaterialDualScreenAppState extends State<MaterialDualScreenApp> {
     final displays = widget.displays;
     return MaterialApp(
       title: '双屏工作台',
+      scaffoldMessengerKey: _snackbarKey,
       debugShowCheckedModeBanner: false,
       theme: AppTheme.make(Brightness.light),
       darkTheme: AppTheme.make(Brightness.dark),
