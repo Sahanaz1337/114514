@@ -1,20 +1,20 @@
-# QA 状态：v0.5.2 Windows 黑屏防护（2026-12-02）
+# QA 状态：v0.5.2 原布局保持 + 黑屏防护（2026-12-02）
 
 | 检查项 | 状态 | 证据与限制 |
 |---|---|---|
-| 用户反馈：PR #1 使用一段时间后黑屏/无法切换 | REPORTED | 用户 Windows 机器运行现象，尚无崩溃日志 |
-| 安全 UI 模式默认关闭截图 | SOURCE VERIFIED | `DisplayController` 初始 `liveCaptureEnabled=false`，仅显示真实显示器 |
-| 用户手动开启和暂停捕获 | SOURCE VERIFIED | 新增 M3 开关；禁用后暂停 worker、清空帧缓冲 |
-| 移除第三方 GPU 着色器 | SOURCE VERIFIED | 移除 `liquid_glass_widgets`，原生 Material 3 收藏按钮 |
-| 独立窗口通道超时和帧大小保护 | SOURCE VERIFIED | 200ms 轮询；3s 超时；12MiB 单帧上限 |
-| 旧图像在绘制完成后释放 | SOURCE VERIFIED | `WidgetsBinding.addPostFrameCallback` |
-| Windows Flutter analyze | NOT RUN | 当前环境无 Flutter SDK |
-| Windows Flutter test | NOT RUN | 新增安全模式回归测试，仍需 Windows/Dart 运行 |
-| Windows Release 构建 | NOT RUN | 无 Windows + MSVC |
-| HDMI 双屏、GPU 驱动兼容、长时间无黑屏 | NOT VERIFIED | 必须在用户 Windows 主机复测 |
+| PR #1 原始 dashboard 布局 | SOURCE MATCH | `flutter-m3/lib/ui/dashboard.dart` Git blob 与 PR #1 完全相同 |
+| 侧栏/窗口控制/设备卡片布局 | SOURCE MATCH | 这些文件未被本修复改动 |
+| 原液态玻璃效果和依赖 | RESTORED | `GlassButton` 及 `LiquidGlassWidgets.wrap` 恢复，GPU 兼容风险尚存 |
+| 安全 UI 默认关闭截图 | SOURCE VERIFIED | `DisplayController.liveCaptureEnabled=false` |
+| 用户手动启停捕获 | SOURCE VERIFIED | Ctrl+Shift+L 热键，不增加 UI 控件 |
+| 独立窗口通信超时/帧校验 | SOURCE VERIFIED | 200ms 轮询、3s 超时、12MiB 单帧上限 |
+| 延迟释放旧图像 | SOURCE VERIFIED | `addPostFrameCallback`，仍需 GPU 压力测试 |
+| 原界面 Widget 断言与热键测试 | CODE ADDED | 保留 GlassButton、Window Caption 回归断言，新增快捷键测试 |
+| Windows Flutter analyze/test | NOT RUN | 当前无 Flutter Windows/Dart 工具链 |
+| Windows Release 编译 | NOT RUN | 当前无 Windows + MSVC |
+| HDMI 实测、长时间黑屏复现 | NOT VERIFIED | 需要用户 Windows 机器验收 |
 
-**注意：** SOURCE VERIFIED 仅指已读取并核对修改过的 GitHub 源码，不代表功能测试通过。不要把测试未执行写成 PASS。
-
+*SOURCE MATCH* 只证明 GitHub 源码/哈希一致；不表示运行截图、真实 GPU 渲染或长期稳定性已验收。
 
 ---
 
