@@ -34,6 +34,8 @@ abstract class WindowRouteBackend {
   int get selfPid;
   List<RouteWindow> windows();
   bool move(RouteWindow window, MonitorInfo destination);
+  int? get foregroundWindow => null;
+  void dispose() {}
 }
 
 class WindowRouter {
@@ -44,7 +46,10 @@ class WindowRouter {
   final _baselineHandles = <int>{};
   final _completed = <int>{};
   final _attempts = <int, int>{};
+  final _lastOwnMoveTick = <int, int>{};
   Timer? _timer;
+  int _tick = 0;
+  int? _lastForeground;
   bool _initialized = false;
   bool _running = false;
 
@@ -55,9 +60,10 @@ class WindowRouter {
   void start() {
     if (_timer != null) return;
     _baselineHandles.addAll(backend.windows().map((w) => w.handle));
+    _lastForeground = backend.foregroundWindow;
     _initialized = true;
     scan();
-    _timer = Timer.periodic(const Duration(milliseconds: 650), (_) => scan());
+    _timer = Timer.periodic(const Duration(milliseconds: 1200), (_) => scan());
   }
 
   void scan() {
@@ -68,26 +74,42 @@ class WindowRouter {
       final primary = displays.where((m) => m.primary).firstOrNull;
       if (primary == null) return;
       final extension = displays.where((m) => !m.primary).firstOrNull;
+      _tick++;
+      final foreground = backend.foregroundWindow;
+      final newlyActivated = foreground != _lastForeground ? foreground : null;
+      _lastForeground = foreground;
       final windows = backend.windows();
       final current = windows.map((w) => w.handle).toSet();
       _baselineHandles.removeWhere((hwnd) => !current.contains(hwnd));
       _completed.removeWhere((hwnd) => !current.contains(hwnd));
       _attempts.removeWhere((hwnd, _) => !current.contains(hwnd));
+      _lastOwnMoveTick.removeWhere((hwnd, _) => !current.contains(hwnd));
 
+      var foreignMovesThisScan = 0;
       for (final window in windows) {
         if (window.processId == backend.selfPid) {
           // Our Flutter host and every plugin-created child are ONLY on main.
           if (!withinPrimary(window.bounds, primary,
               margin: _primaryMargin)) {
-            backend.move(window, primary);
+            final last = _lastOwnMoveTick[window.handle] ?? -999;
+            if (_tick - last >= 3) {
+              _lastOwnMoveTick[window.handle] = _tick;
+              backend.move(window, primary);
+            }
           }
           continue;
         }
         if (extension == null ||
-            _baselineHandles.contains(window.handle) ||
             _completed.contains(window.handle) ||
-            !window.eligible) {
+            !window.eligible ||
+            foreignMovesThisScan >= 1) {
           continue;
+        }
+        // Reopening a single-instance MobaXterm merely activates its old HWND.
+        // Move a pre-existing app only if the user activates it after startup.
+        if (_baselineHandles.contains(window.handle)) {
+          if (newlyActivated != window.handle) continue;
+          _baselineHandles.remove(window.handle);
         }
         // A new program which already opened on the extension is left alone.
         if (containsCenter(window.bounds, extension)) {
@@ -101,9 +123,10 @@ class WindowRouter {
           continue;
         }
         _attempts[window.handle] = tried + 1;
-        if (backend.move(window, extension) && tried >= 2) {
-          _completed.add(window.handle);
-        }
+        // A queued SetWindowPos is not proof that the target actually moved;
+        // verify destination on the next scan before marking complete.
+        foreignMovesThisScan++;
+        backend.move(window, extension);
       }
     } catch (_) {
       // Window lifecycle races or a higher-privilege application must not
@@ -120,6 +143,9 @@ class WindowRouter {
     _baselineHandles.clear();
     _attempts.clear();
     _completed.clear();
+    _lastOwnMoveTick.clear();
+    _lastForeground = null;
+    backend.dispose();
   }
 
   static bool containsCenter(DesktopRect r, MonitorInfo m) {
@@ -145,7 +171,8 @@ typedef _GetWindowTextLengthNative = Int32 Function(IntPtr);
 typedef _GetClassNameNative = Int32 Function(IntPtr, Pointer<Uint16>, Int32);
 typedef _IsIconicNative = Int32 Function(IntPtr);
 typedef _IsZoomedNative = Int32 Function(IntPtr);
-typedef _ShowWindowNative = Int32 Function(IntPtr, Int32);
+typedef _ShowWindowAsyncNative = Int32 Function(IntPtr, Int32);
+typedef _GetForegroundWindowNative = IntPtr Function();
 typedef _SetWindowPosNative = Int32 Function(
     IntPtr, IntPtr, Int32, Int32, Int32, Int32, Uint32);
 typedef _GetCurrentPidNative = Uint32 Function();
@@ -174,8 +201,10 @@ class Win32WindowRouteBackend implements WindowRouteBackend {
         int Function(int)>('IsIconic');
     _isZoomed = user.lookupFunction<_IsZoomedNative,
         int Function(int)>('IsZoomed');
-    _showWindow = user.lookupFunction<_ShowWindowNative,
-        int Function(int, int)>('ShowWindow');
+    _showWindowAsync = user.lookupFunction<_ShowWindowAsyncNative,
+        int Function(int, int)>('ShowWindowAsync');
+    _getForeground = user.lookupFunction<_GetForegroundWindowNative,
+        int Function()>('GetForegroundWindow');
     _setPos = user.lookupFunction<_SetWindowPosNative,
         int Function(int, int, int, int, int, int, int)>('SetWindowPos');
     _currentPid = kernel.lookupFunction<_GetCurrentPidNative,
@@ -193,7 +222,36 @@ class Win32WindowRouteBackend implements WindowRouteBackend {
   late final int Function(int, Pointer<Uint16>, int) _getClassName;
   late final int Function(int) _isIconic;
   late final int Function(int) _isZoomed;
-  late final int Function(int, int) _showWindow;
+  late final int Function(int, int) _showWindowAsync;
+  late final int Function() _getForeground;
+  final _pendingMoves = <Timer>{};
+
+  @override
+  int? get foregroundWindow {
+    final hwnd = _getForeground();
+    return hwnd == 0 ? null : hwnd;
+  }
+
+  void _schedule(Duration delay, void Function() callback) {
+    late final Timer timer;
+    timer = Timer(delay, () {
+      _pendingMoves.remove(timer);
+      try {
+        callback();
+      } catch (_) {
+        // An external app may close while the asynchronous move is pending.
+      }
+    });
+    _pendingMoves.add(timer);
+  }
+
+  @override
+  void dispose() {
+    for (final timer in _pendingMoves) {
+      timer.cancel();
+    }
+    _pendingMoves.clear();
+  }
   late final int Function(int, int, int, int, int, int, int) _setPos;
   late final int Function() _currentPid;
 
@@ -252,6 +310,7 @@ class Win32WindowRouteBackend implements WindowRouteBackend {
 
     final result = <RouteWindow>[];
     final ownPid = selfPid;
+    final foreground = foregroundWindow;
     for (final hwnd in handles) {
       if (_isVisible(hwnd) == 0) continue;
       final bounds = api.windowBounds(hwnd);
@@ -265,7 +324,7 @@ class Win32WindowRouteBackend implements WindowRouteBackend {
           w >= 160 &&
           h >= 100 &&
           _isIconic(hwnd) == 0 &&
-          _getWindow(hwnd, 4) == 0 && // GW_OWNER; owned dialogs stay put.
+          (_getWindow(hwnd, 4) == 0 || hwnd == foreground) &&
           (_getExStyle(hwnd, -20) & 0x08000080) == 0 &&
           _titleLength(hwnd) > 0 &&
           !_ignoredClasses.contains(_className(hwnd));
@@ -278,8 +337,6 @@ class Win32WindowRouteBackend implements WindowRouteBackend {
   @override
   bool move(RouteWindow window, MonitorInfo destination) {
     try {
-      final maximized = _isZoomed(window.handle) != 0;
-      if (maximized) _showWindow(window.handle, 9); // SW_RESTORE
       final current = api.windowBounds(window.handle) ?? window.bounds;
       final maxW = math.max(1, destination.width - 32);
       final maxH = math.max(1, destination.height - 32);
@@ -287,16 +344,26 @@ class Win32WindowRouteBackend implements WindowRouteBackend {
       final height = math.min(math.max(1, current.bottom - current.top), maxH);
       final x = destination.left + (destination.width - width) ~/ 2;
       final y = destination.top + (destination.height - height) ~/ 2;
-      // Never activate or change Z order. For maximized windows we must
-      // finish positioning before restoring maximization on the new monitor;
-      // an asynchronous SWP could maximize back on the original monitor.
-      const safeFlags = 0x0004 | 0x0010 | 0x0200;
-      final flags = maximized ? safeFlags : safeFlags | 0x4000;
-      final moved = _setPos(window.handle, 0, x, y, width, height, flags) != 0;
-      if (maximized) _showWindow(window.handle, 3); // SW_MAXIMIZE
-      return moved;
+
+      // SWP_ASYNCWINDOWPOS: never block Flutter on the target app's UI thread.
+      const flags = 0x0004 | 0x0010 | 0x0200 | 0x4000;
+      if (_isZoomed(window.handle) != 0) {
+        // ShowWindowAsync similarly posts and does not synchronously wait.
+        if (_showWindowAsync(window.handle, 9) == 0) return false;
+        _schedule(const Duration(milliseconds: 170), () {
+          if (_processId(window.handle) != window.processId) return;
+          if (_setPos(window.handle, 0, x, y, width, height, flags) == 0) {
+            return;
+          }
+          _schedule(const Duration(milliseconds: 300), () {
+            if (_processId(window.handle) == window.processId) {
+              _showWindowAsync(window.handle, 3);
+            }
+          });
+        });
+        return true;
+      }
+      return _setPos(window.handle, 0, x, y, width, height, flags) != 0;
     } catch (_) {
       return false;
-    }
-  }
-}
+    }}
