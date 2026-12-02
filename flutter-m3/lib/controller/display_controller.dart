@@ -6,7 +6,7 @@ import 'package:flutter/foundation.dart';
 import '../core/monitor.dart';
 import '../native/capture_worker.dart';
 import '../native/win32_api.dart';
-import '../native/window_router.dart';
+import '../native/window_routing_service.dart';
 import 'display_model.dart';
 
 export 'display_model.dart' show PreviewLayout;
@@ -14,7 +14,7 @@ export 'display_model.dart' show PreviewLayout;
 class DisplayController extends DisplayModel {
   Win32Api? _win;
   CaptureWorker? _worker;
-  WindowRouter? _windowRouter;
+  WindowRoutingService? _windowRouterService;
   bool _windowRoutingEnabled = true;
   StreamSubscription<CaptureEvent>? _events;
   Timer? _screenPoll;
@@ -68,7 +68,7 @@ class DisplayController extends DisplayModel {
   @override
   bool get liveCaptureEnabled => _liveCaptureEnabled;
   @override
-  bool get windowRoutingEnabled => _windowRoutingEnabled && _windowRouter != null;
+  bool get windowRoutingEnabled => _windowRoutingEnabled;
   @override
   String? get startupError => _startupError;
   bool get supported => Platform.isWindows;
@@ -88,17 +88,19 @@ class DisplayController extends DisplayModel {
     try {
       _win = Win32Api();
       _refreshMonitors();
-      // Standard HWND routing operates only in the current user session:
-      // new ordinary app windows -> extension; all our windows -> primary.
-      // A routing failure must not take down the Flutter host.
+      // Enumerating other programs' HWNDs can block synchronously. All
+      // routing runs in its own isolate, never on the Flutter UI isolate.
       try {
-        _windowRouter = WindowRouter(
-          Win32WindowRouteBackend(_win!),
-          () => _monitors,
-        )..start();
+        final routing = WindowRoutingService();
+        _windowRouterService = routing;
+        await routing.start(_monitors);
+        if (_closed) {
+          routing.dispose();
+          return;
+        }
       } catch (e) {
-        _windowRouter?.dispose();
-        _windowRouter = null;
+        _windowRouterService?.dispose();
+        _windowRouterService = null;
         _windowRoutingEnabled = false;
         debugPrint('Windows window routing unavailable: $e');
       }
@@ -130,6 +132,7 @@ class DisplayController extends DisplayModel {
       if (listEquals(found, _monitors)) return;
       final oldById = {for (final monitor in _monitors) monitor.id: monitor};
       _monitors = found;
+      _windowRouterService?.updateMonitors(found);
       for (final monitor in found) {
         if (oldById[monitor.id] != null &&
             oldById[monitor.id] != monitor) {
@@ -275,23 +278,26 @@ class DisplayController extends DisplayModel {
   void setWindowRoutingEnabled(bool enabled) {
     if (_closed || _windowRoutingEnabled == enabled) return;
     if (!enabled) {
-      _windowRouter?.dispose();
-      _windowRouter = null;
       _windowRoutingEnabled = false;
+      _windowRouterService?.dispose();
+      _windowRouterService = null;
     } else {
-      final api = _win;
-      if (api == null) return;
-      try {
-        _windowRouter = WindowRouter(
-          Win32WindowRouteBackend(api), () => _monitors,
-        )..start();
-        _windowRoutingEnabled = true;
-      } catch (e) {
-        _windowRouter?.dispose();
-        _windowRouter = null;
+      if (_win == null) return;
+      _windowRoutingEnabled = true;
+      final routing = WindowRoutingService();
+      _windowRouterService = routing;
+      unawaited(routing.start(_monitors).then((_) {
+        if (_closed || !identical(_windowRouterService, routing)) {
+          routing.dispose();
+        }
+      }).catchError((Object e) {
+        if (!identical(_windowRouterService, routing)) return;
+        routing.dispose();
+        _windowRouterService = null;
         _windowRoutingEnabled = false;
         debugPrint('Cannot resume window routing: $e');
-      }
+        if (!_closed) notifyListeners();
+      }));
     }
     notifyListeners();
   }
@@ -384,8 +390,8 @@ class DisplayController extends DisplayModel {
   void dispose() {
     _closed = true;
     _screenPoll?.cancel();
-    _windowRouter?.dispose();
-    _windowRouter = null;
+    _windowRouterService?.dispose();
+    _windowRouterService = null;
     _events?.cancel();
     _worker?.dispose();
     // Re-enable ordinary capture when closing the app.
