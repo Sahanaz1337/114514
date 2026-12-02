@@ -3,6 +3,7 @@ import 'dart:isolate';
 
 import '../core/monitor.dart';
 import 'win32_api.dart';
+import 'win32_message_mouse.dart';
 
 /// Moves native mouse input away from Flutter's UI isolate.
 ///
@@ -98,6 +99,11 @@ class WindowsInputWorker {
 
   Future<void> cancel() => _submit(['cancel']);
 
+  /// True = move only a virtual pointer in the preview and post WM_MOUSE*
+  /// messages to the destination. False = legacy shared-cursor simulation.
+  Future<void> setVirtualMessageMode(bool enabled) =>
+      _submit(['mode', enabled]);
+
   void keepAlive() {
     _commands?.send(['heartbeat']);
   }
@@ -158,8 +164,10 @@ class WindowsInputWorker {
 void _inputWorkerEntry(SendPort output) {
   final commands = ReceivePort();
   late final Win32Api win;
+  late final Win32MessageMouse virtual;
   try {
     win = Win32Api();
+    virtual = Win32MessageMouse(win);
   } catch (e) {
     output.send(['fatal', e.toString()]);
     commands.close();
@@ -167,15 +175,22 @@ void _inputWorkerEntry(SendPort output) {
   }
 
   var queue = Future<void>.value();
+  var virtualMode = true;
+  bool anyHeld() => virtual.isHeld || win.remoteButtonHeld;
+  void releaseAll() {
+    virtual.cancel();
+    win.remoteCancel();
+  }
+
   var lastHeartbeat = DateTime.now();
   var pressedAt = DateTime.now();
   final watchdog = Timer.periodic(const Duration(milliseconds: 300), (_) {
     final now = DateTime.now();
-    if (win.remoteButtonHeld &&
+    if (anyHeld() &&
         (now.difference(lastHeartbeat) > const Duration(milliseconds: 1600) ||
-         now.difference(pressedAt) > const Duration(seconds: 8))) {
+         now.difference(pressedAt) > const Duration(seconds: 15))) {
       try {
-        win.remoteCancel();
+        releaseAll();
       } catch (_) {
         // Watchdog must remain alive after a single failed release.
       }
@@ -188,7 +203,7 @@ void _inputWorkerEntry(SendPort output) {
     if (message[0] == 'stop') {
       watchdog.cancel();
       try {
-        win.remoteCancel();
+        releaseAll();
       } catch (_) {
         // Ensure shutdown continues even if a window vanished.
       }
@@ -215,26 +230,44 @@ void _inputWorkerEntry(SendPort output) {
             await win.clickOrDrag(path, message[3] as int);
           case 'wheel':
             final coords = message[2] as List<dynamic>;
-            await win.wheelAt(
-              DesktopPoint(coords[0] as int, coords[1] as int),
-              (message[3] as num).toDouble(),
-            );
+            final point = DesktopPoint(coords[0] as int, coords[1] as int);
+            if (virtualMode) {
+              virtual.wheel(point, (message[3] as num).toDouble());
+            } else {
+              await win.wheelAt(point, (message[3] as num).toDouble());
+            }
           case 'begin':
             final xy = message[2] as List<dynamic>;
-            win.remoteBegin(
-              DesktopPoint(xy[0] as int, xy[1] as int),
-              message[3] as int,
-            );
+            final point = DesktopPoint(xy[0] as int, xy[1] as int);
+            final buttons = message[3] as int;
+            if (virtualMode) {
+              virtual.begin(point, buttons);
+            } else {
+              win.remoteBegin(point, buttons);
+            }
             pressedAt = DateTime.now();
             lastHeartbeat = pressedAt;
           case 'move':
             final xy = message[2] as List<dynamic>;
-            win.remoteMove(DesktopPoint(xy[0] as int, xy[1] as int));
+            final point = DesktopPoint(xy[0] as int, xy[1] as int);
+            if (virtualMode) {
+              virtual.move(point);
+            } else {
+              win.remoteMove(point);
+            }
           case 'end':
             final xy = message[2] as List<dynamic>;
-            await win.remoteEnd(DesktopPoint(xy[0] as int, xy[1] as int));
+            final point = DesktopPoint(xy[0] as int, xy[1] as int);
+            if (virtualMode) {
+              virtual.end(point);
+            } else {
+              await win.remoteEnd(point);
+            }
           case 'cancel':
-            win.remoteCancel();
+            releaseAll();
+          case 'mode':
+            releaseAll();
+            virtualMode = message[2] as bool;
           default:
             throw StateError('Unknown input command');
         }
