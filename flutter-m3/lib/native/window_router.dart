@@ -35,6 +35,9 @@ abstract class WindowRouteBackend {
   List<RouteWindow> windows();
   bool move(RouteWindow window, MonitorInfo destination);
   int? get foregroundWindow => null;
+  // PIDs already running when the controller launches, including minimized
+  // applications whose top-level HWND is currently invisible.
+  Set<int> existingProcessIds() => {for (final w in windows()) w.processId};
   void dispose() {}
 }
 
@@ -45,6 +48,8 @@ class WindowRouter {
   final List<MonitorInfo> Function() monitors;
   final _completed = <int>{};
   final _attempts = <int, int>{};
+  final _startupHandles = <int>{};
+  final _preexistingProcessIds = <int>{};
   final _lastOwnMoveTick = <int, int>{};
   Timer? _timer;
   int _tick = 0;
@@ -53,10 +58,17 @@ class WindowRouter {
 
   static const _primaryMargin = 12;
 
-  /// Route currently open normal application windows on the first scan and
-  /// route new arrivals thereafter. Scanning runs on a worker isolate.
+  /// Move ordinary windows that were already visible ONCE at startup.
+  /// After that, re-showing/recreating a window of a preexisting process must
+  /// not be interpreted as a newly started application.
   void start() {
     if (_timer != null) return;
+    final initiallyVisible = backend.windows();
+    _startupHandles.addAll(initiallyVisible.map((w) => w.handle));
+    _preexistingProcessIds.addAll(backend.existingProcessIds());
+    _preexistingProcessIds.addAll(
+      initiallyVisible.map((w) => w.processId),
+    );
     _initialized = true;
     scan();
     // Drain the initial window backlog rapidly, without blocking Flutter UI.
@@ -98,9 +110,13 @@ class WindowRouter {
             foreignMovesThisScan >= 3) {
           continue;
         }
-        // No baseline exclusion: users requested ALL existing ordinary windows
-        // and future windows to be routed when the controller starts. If a
-        // minimized app becomes visible later it is handled on a later scan.
+        // A process which was running before this controller started may
+        // recreate an HWND when its tray icon/taskbar entry is recalled.
+        // Move only its original visible windows, not those later re-shown.
+        if (_preexistingProcessIds.contains(window.processId) &&
+            !_startupHandles.contains(window.handle)) {
+          continue;
+        }
         // A new program which already opened on the extension is left alone.
         if (containsCenter(window.bounds, extension)) {
           _completed.add(window.handle);
@@ -132,6 +148,8 @@ class WindowRouter {
     _initialized = false;
     _attempts.clear();
     _completed.clear();
+    _startupHandles.clear();
+    _preexistingProcessIds.clear();
     _lastOwnMoveTick.clear();
     backend.dispose();
   }
@@ -164,6 +182,8 @@ typedef _GetForegroundWindowNative = IntPtr Function();
 typedef _SetWindowPosNative = Int32 Function(
     IntPtr, IntPtr, Int32, Int32, Int32, Int32, Uint32);
 typedef _GetCurrentPidNative = Uint32 Function();
+typedef _EnumProcessesNative = Int32 Function(
+    Pointer<Uint32>, Uint32, Pointer<Uint32>);
 
 class Win32WindowRouteBackend implements WindowRouteBackend {
   Win32WindowRouteBackend(this.api) {
@@ -197,6 +217,9 @@ class Win32WindowRouteBackend implements WindowRouteBackend {
         int Function(int, int, int, int, int, int, int)>('SetWindowPos');
     _currentPid = kernel.lookupFunction<_GetCurrentPidNative,
         int Function()>('GetCurrentProcessId');
+    _enumProcesses = kernel.lookupFunction<_EnumProcessesNative,
+        int Function(Pointer<Uint32>, int, Pointer<Uint32>)>(
+        'K32EnumProcesses');
   }
 
   final Win32Api api;
@@ -242,6 +265,27 @@ class Win32WindowRouteBackend implements WindowRouteBackend {
   }
   late final int Function(int, int, int, int, int, int, int) _setPos;
   late final int Function() _currentPid;
+  late final int Function(Pointer<Uint32>, int, Pointer<Uint32>) _enumProcesses;
+
+  @override
+  Set<int> existingProcessIds() {
+    const capacity = 8192;
+    final pids = calloc<Uint32>(capacity);
+    final needed = calloc<Uint32>();
+    try {
+      if (_enumProcesses(pids, capacity * sizeOf<Uint32>(), needed) == 0) {
+        return super.existingProcessIds();
+      }
+      final count = (needed.value ~/ sizeOf<Uint32>()).clamp(0, capacity);
+      return {
+        for (var i = 0; i < count; i++)
+          if (pids[i] != 0) pids[i],
+      };
+    } finally {
+      calloc.free(pids);
+      calloc.free(needed);
+    }
+  }
 
   static List<int>? _enumerationOutput;
   static int _collect(int hwnd, int userData) {
