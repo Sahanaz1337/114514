@@ -27,6 +27,17 @@ class CaptureFailure extends CaptureEvent {
 
 /// Dedicated isolate keeps the UI smooth while GDI copies screenshot pixels.
 class CaptureWorker {
+  // The main dashboard needs only periodic thumbnails; GDI screen grabs are
+  // much more expensive than DXGI desktop duplication on most systems.
+  static int effectiveCaptureFps({
+    required bool interactive,
+    required bool dxgi,
+    required int requestedFps,
+  }) {
+    if (!interactive) return 3;
+    return dxgi ? requestedFps : requestedFps.clamp(2, 10);
+  }
+
   Isolate? _isolate;
   ReceivePort? _receivePort;
   StreamSubscription<dynamic>? _subscription;
@@ -229,9 +240,11 @@ void _captureWorkerEntry(SendPort toMain) {
         // The home page thumbnails decode at ~3Hz. Capturing 16 full-size
         // frames for them only wastes memory and GPU/CPU bandwidth. GDI is
         // capped at 10Hz even while interactive to avoid stalls.
-        final allowedFps = interactive
-            ? (session is DxgiCaptureSession ? activeFps : activeFps.clamp(2, 10))
-            : 3;
+        final allowedFps = CaptureWorker.effectiveCaptureFps(
+          interactive: interactive,
+          dxgi: session is DxgiCaptureSession,
+          requestedFps: activeFps,
+        );
         final interval = (1000 / allowedFps).ceil();
         final last = lastCaptureMs[m.id] ?? 0;
         if (now - last < interval) {
