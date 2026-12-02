@@ -86,6 +86,22 @@ class WindowsInputWorker {
   Future<void> gesture(List<DesktopPoint> points, int buttons) =>
       _submit(['gesture', encodePath(points), buttons]);
 
+  // Live press/move/release bypasses the old delayed drag replay.
+  Future<void> begin(DesktopPoint p, int buttons) =>
+      _submit(['begin', [p.x, p.y], buttons]);
+
+  Future<void> move(DesktopPoint p) =>
+      _submit(['move', [p.x, p.y]]);
+
+  Future<void> end(DesktopPoint p) =>
+      _submit(['end', [p.x, p.y]]);
+
+  Future<void> cancel() => _submit(['cancel']);
+
+  void keepAlive() {
+    _commands?.send(['heartbeat']);
+  }
+
   Future<void> wheel(DesktopPoint point, double delta) =>
       _submit(['wheel', [point.x, point.y], delta]);
 
@@ -127,8 +143,15 @@ class WindowsInputWorker {
     _subscription = null;
     _receive?.close();
     _receive = null;
-    _isolate?.kill(priority: Isolate.immediate);
+    final stopping = _isolate;
     _isolate = null;
+    if (stopping != null) {
+      // Give the worker a short chance to send the final mouse button-up.
+      // Kill is only a fallback for a hung native input call.
+      unawaited(Future<void>.delayed(const Duration(seconds: 1), () {
+        stopping.kill(priority: Isolate.immediate);
+      }));
+    }
   }
 }
 
@@ -144,15 +167,37 @@ void _inputWorkerEntry(SendPort output) {
   }
 
   var queue = Future<void>.value();
+  var lastHeartbeat = DateTime.now();
+  final watchdog = Timer.periodic(const Duration(milliseconds: 300), (_) {
+    if (win.remoteButtonHeld &&
+        DateTime.now().difference(lastHeartbeat) >
+            const Duration(milliseconds: 1600)) {
+      try {
+        win.remoteCancel();
+      } catch (_) {
+        // Watchdog must remain alive after a single failed release.
+      }
+    }
+  });
   commands.listen((dynamic message) {
     if (message is! List || message.isEmpty) {
       return;
     }
     if (message[0] == 'stop') {
+      watchdog.cancel();
+      try {
+        win.remoteCancel();
+      } catch (_) {
+        // Ensure shutdown continues even if a window vanished.
+      }
       commands.close();
       return;
     }
-    if (message.length < 3 || message[1] is! int) {
+    if (message[0] == 'heartbeat') {
+      lastHeartbeat = DateTime.now();
+      return;
+    }
+    if (message.length < 2 || message[1] is! int) {
       return;
     }
     final id = message[1] as int;
@@ -172,6 +217,21 @@ void _inputWorkerEntry(SendPort output) {
               DesktopPoint(coords[0] as int, coords[1] as int),
               (message[3] as num).toDouble(),
             );
+          case 'begin':
+            final xy = message[2] as List<dynamic>;
+            win.remoteBegin(
+              DesktopPoint(xy[0] as int, xy[1] as int),
+              message[3] as int,
+            );
+            lastHeartbeat = DateTime.now();
+          case 'move':
+            final xy = message[2] as List<dynamic>;
+            win.remoteMove(DesktopPoint(xy[0] as int, xy[1] as int));
+          case 'end':
+            final xy = message[2] as List<dynamic>;
+            await win.remoteEnd(DesktopPoint(xy[0] as int, xy[1] as int));
+          case 'cancel':
+            win.remoteCancel();
           default:
             throw StateError('Unknown input command');
         }
