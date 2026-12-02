@@ -49,8 +49,8 @@ class WindowRouter {
   // Stable (PID, HWND) histories survive minimize/restore and manual moves.
   final _completed = <(int, int)>{};
   final _attempts = <(int, int), int>{};
-  final _startupHandles = <int>{};
-  final _preexistingProcessIds = <int>{};
+  final _routableHandles = <int>{};
+  final _seenProcessIds = <int>{};
   final _lastOwnMoveTick = <int, int>{};
   Timer? _timer;
   int _tick = 0;
@@ -65,11 +65,9 @@ class WindowRouter {
   void start() {
     if (_timer != null) return;
     final initiallyVisible = backend.windows();
-    _startupHandles.addAll(initiallyVisible.map((w) => w.handle));
-    _preexistingProcessIds.addAll(backend.existingProcessIds());
-    _preexistingProcessIds.addAll(
-      initiallyVisible.map((w) => w.processId),
-    );
+    _routableHandles.addAll(initiallyVisible.map((w) => w.handle));
+    _seenProcessIds.addAll(backend.existingProcessIds());
+    _seenProcessIds.addAll(initiallyVisible.map((w) => w.processId));
     _initialized = true;
     scan();
     // Drain the initial window backlog rapidly, without blocking Flutter UI.
@@ -86,6 +84,18 @@ class WindowRouter {
       final extension = displays.where((m) => !m.primary).firstOrNull;
       _tick++;
       final windows = backend.windows();
+      // Classify new applications by PID rather than by HWND. Existing tray
+      // programs can recreate their visible window without launching anew.
+      final newProcesses = <int>{};
+      for (final w in windows) {
+        if (_seenProcessIds.add(w.processId)) {
+          newProcesses.add(w.processId);
+        }
+      }
+      _routableHandles.addAll(
+        windows.where((w) => newProcesses.contains(w.processId))
+            .map((w) => w.handle),
+      );
       final current = windows.map((w) => w.handle).toSet();
       _lastOwnMoveTick.removeWhere((hwnd, _) => !current.contains(hwnd));
 
@@ -110,11 +120,9 @@ class WindowRouter {
             foreignMovesThisScan >= 3) {
           continue;
         }
-        // A process which was running before this controller started may
-        // recreate an HWND when its tray icon/taskbar entry is recalled.
-        // Move only its original visible windows, not those later re-shown.
-        if (_preexistingProcessIds.contains(window.processId) &&
-            !_startupHandles.contains(window.handle)) {
+        // Only windows present when that process was first observed may be
+        // routed automatically. Recalling a later HWND is not a fresh launch.
+        if (!_routableHandles.contains(window.handle)) {
           continue;
         }
         // A new program which already opened on the extension is left alone.
@@ -148,8 +156,8 @@ class WindowRouter {
     _initialized = false;
     _attempts.clear();
     _completed.clear();
-    _startupHandles.clear();
-    _preexistingProcessIds.clear();
+    _routableHandles.clear();
+    _seenProcessIds.clear();
     _lastOwnMoveTick.clear();
     backend.dispose();
   }
