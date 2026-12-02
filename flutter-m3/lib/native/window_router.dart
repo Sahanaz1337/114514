@@ -48,7 +48,6 @@ class WindowRouter {
   final _lastOwnMoveTick = <int, int>{};
   Timer? _timer;
   int _tick = 0;
-  int? _lastForeground;
   bool _initialized = false;
   bool _running = false;
 
@@ -58,7 +57,6 @@ class WindowRouter {
   /// route new arrivals thereafter. Scanning runs on a worker isolate.
   void start() {
     if (_timer != null) return;
-    _lastForeground = backend.foregroundWindow;
     _initialized = true;
     scan();
     // Drain the initial window backlog rapidly, without blocking Flutter UI.
@@ -74,8 +72,6 @@ class WindowRouter {
       if (primary == null) return;
       final extension = displays.where((m) => !m.primary).firstOrNull;
       _tick++;
-      final foreground = backend.foregroundWindow;
-      _lastForeground = foreground;
       final windows = backend.windows();
       final current = windows.map((w) => w.handle).toSet();
       _completed.removeWhere((hwnd) => !current.contains(hwnd));
@@ -137,7 +133,6 @@ class WindowRouter {
     _attempts.clear();
     _completed.clear();
     _lastOwnMoveTick.clear();
-    _lastForeground = null;
     backend.dispose();
   }
 
