@@ -21,6 +21,8 @@ pub struct CaptureSession {
     scratch: Vec<u8>,
     width: u32,
     height: u32,
+    source_width: u32,
+    source_height: u32,
 }
 
 #[unsafe(no_mangle)]
@@ -57,17 +59,27 @@ pub unsafe extern "C" fn ds_dxgi_open(
         else {
             return ptr::null_mut();
         };
-        let width = duplication.width();
-        let height = duplication.height();
-        if width == 0 || height == 0 || width > 8192 || height > 8192 {
+        let source_width = duplication.width();
+        let source_height = duplication.height();
+        if source_width == 0 || source_height == 0 ||
+            source_width > 8192 || source_height > 8192 {
             return ptr::null_mut();
         }
+        // Max preview transport is 1080p. DXGI reads the desktop at native
+        // resolution and downsamples before crossing into the Flutter isolate.
+        let scale = (1920.0 / source_width as f64)
+            .min(1080.0 / source_height as f64)
+            .min(1.0);
+        let width = (source_width as f64 * scale).floor().max(1.0) as u32;
+        let height = (source_height as f64 * scale).floor().max(1.0) as u32;
         Box::into_raw(Box::new(CaptureSession {
             duplication,
             staging: None,
             scratch: Vec::new(),
             width,
             height,
+            source_width,
+            source_height,
         }))
     }))
     .unwrap_or(ptr::null_mut())
@@ -109,12 +121,13 @@ fn capture_next(
         Err(DxgiError::AccessLost) => return 2,
         Err(_) => return -3,
     };
-    if frame.width() != context.width || frame.height() != context.height {
+    if frame.width() != context.source_width ||
+        frame.height() != context.source_height {
         return 2;
     }
     if context.staging.is_none() {
         let Ok(staging) = StagingTexture::new(
-            frame.device(), context.width, context.height,
+            frame.device(), context.source_width, context.source_height,
             frame.texture_desc().Format,
         ) else {
             return -3;
@@ -129,11 +142,32 @@ fn capture_next(
         Err(_) => return -3,
     };
     let packed = buffer.as_nopadding_buffer(&mut context.scratch);
-    if packed.len() < required {
+    let source_required =
+        context.source_width as usize * context.source_height as usize * 4;
+    if packed.len() < source_required {
         return -3;
     }
-    unsafe {
-        ptr::copy_nonoverlapping(packed.as_ptr(), destination, required);
+    if context.source_width == context.width &&
+        context.source_height == context.height {
+        unsafe {
+            ptr::copy_nonoverlapping(packed.as_ptr(), destination, required);
+        }
+    } else {
+        // Bounded nearest-neighbor downsample; no video compression or format
+        // conversion. Output is packed BGRA8 for Flutter decodeImageFromPixels.
+        for y in 0..context.height as usize {
+            let sy = y * context.source_height as usize / context.height as usize;
+            for x in 0..context.width as usize {
+                let sx = x * context.source_width as usize / context.width as usize;
+                let src = (sy * context.source_width as usize + sx) * 4;
+                let dst = (y * context.width as usize + x) * 4;
+                unsafe {
+                    ptr::copy_nonoverlapping(
+                        packed.as_ptr().add(src), destination.add(dst), 4,
+                    );
+                }
+            }
+        }
     }
     0
 }
