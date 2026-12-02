@@ -4,6 +4,7 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:liquid_glass_widgets/liquid_glass_widgets.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../controller/display_model.dart';
@@ -113,11 +114,6 @@ class _DashboardScreenState extends State<DashboardScreen>
   }
 
   Future<void> _open(MonitorInfo monitor, String title) async {
-    if (!widget.displays.isPreview &&
-        !widget.displays.liveCaptureEnabled) {
-      _showError('当前为安全预览模式，请先点击“启动实时画面”');
-      return;
-    }
     try {
       await widget.onOpen(monitor, title);
     } catch (_) {
@@ -408,22 +404,6 @@ class _DashboardScreenState extends State<DashboardScreen>
         runSpacing: 8,
         children: [
           if (widget.previewTools case final previewTools?) previewTools,
-          if (!widget.displays.isPreview)
-            FilledButton.tonalIcon(
-              onPressed: () => widget.displays.setLiveCaptureEnabled(
-                !widget.displays.liveCaptureEnabled,
-              ),
-              icon: Icon(
-                widget.displays.liveCaptureEnabled
-                    ? Icons.pause_circle_outline_rounded
-                    : Icons.play_circle_outline_rounded,
-              ),
-              label: Text(
-                widget.displays.liveCaptureEnabled
-                    ? '暂停实时画面'
-                    : '启动实时画面',
-              ),
-            ),
           IconButton.filledTonal(
             tooltip: '刷新显示器',
             onPressed: widget.displays.detectNow,
@@ -586,25 +566,32 @@ class _DeviceCard extends StatelessWidget {
     final theme = Theme.of(context);
     final color = theme.colorScheme;
     final favoriteLabel = favorite ? '取消收藏$title' : '收藏$title';
-    // Native M3 button: no third-party GPU shader or glass compositing.
     final favoriteButton = Tooltip(
       message: favoriteLabel,
       excludeFromSemantics: true,
       child: Semantics(
         selected: favorite,
-        child: IconButton.filledTonal(
-          onPressed: onFavorite,
-          iconSize: 27,
-          padding: EdgeInsets.zero,
-          constraints: const BoxConstraints.tightFor(width: 44, height: 44),
-          style: IconButton.styleFrom(
-            backgroundColor: const Color(0xCC26312E),
-            foregroundColor:
-                favorite ? const Color(0xFFFFE29B) : Colors.white,
-            shape: const CircleBorder(),
-          ),
-          icon: Icon(
-            favorite ? Icons.star_rounded : Icons.star_outline_rounded,
+        child: Transform.scale(
+          scale: .72,
+          transformHitTests: false,
+          child: GlassButton(
+            label: favoriteLabel,
+            icon: Icon(
+              favorite ? Icons.star_rounded : Icons.star_outline_rounded,
+            ),
+            onTap: onFavorite,
+            iconColor: favorite ? const Color(0xFFFFE29B) : Colors.white,
+            iconSize: 27,
+            width: 44,
+            height: 44,
+            quality: GlassQuality.standard,
+            settings: const LiquidGlassSettings(
+              glassColor: Color(0x33829191),
+              blur: 5,
+              thickness: 15,
+              lightIntensity: .65,
+              ambientStrength: .25,
+            ),
           ),
         ),
       ),
