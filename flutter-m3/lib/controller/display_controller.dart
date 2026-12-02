@@ -26,6 +26,7 @@ class DisplayController extends DisplayModel {
   String? _activeMonitorId;
   bool _closed = false;
   bool _ready = false;
+  bool _liveCaptureEnabled = false;
   bool _recordingMode = false;
   // Safety first: the window hosting the control panel is not captured by
   // default, even when WDA_EXCLUDEFROMCAPTURE reports success. GDI/screen
@@ -33,7 +34,7 @@ class DisplayController extends DisplayModel {
   bool _forceSafePreview = true;
   bool _affinityAccepted = false;
   String? _startupError;
-  int _fps = 10;
+  int _fps = 4;
   PreviewLayout _layout = PreviewLayout.overview;
   // Windows exposes one shared cursor. Queue gestures so a second click cannot
   // interleave with a previous delayed cursor restoration / drag replay.
@@ -44,19 +45,24 @@ class DisplayController extends DisplayModel {
   @override
   String? get activeMonitorId => _activeMonitorId;
   @override
-  ui.Image? frameFor(String id) => _frames[id];
+  ui.Image? frameFor(String id) => _liveCaptureEnabled ? _frames[id] : null;
   @override
-  ScreenFrame? captureFrameFor(String id) => _captureFrames[id];
+  ScreenFrame? captureFrameFor(String id) =>
+      _liveCaptureEnabled ? _captureFrames[id] : null;
   @override
   String? issueFor(String id) => _errors[id];
   @override
-  Set<String> get pausedIds => _paused;
+  Set<String> get pausedIds => _liveCaptureEnabled
+      ? _paused
+      : {for (final monitor in _monitors) monitor.id};
   @override
   bool get recordingMode => _recordingMode;
   @override
   bool get forceSafePreview => _forceSafePreview;
   bool get affinityAccepted => _affinityAccepted;
   bool get ready => _ready;
+  @override
+  bool get liveCaptureEnabled => _liveCaptureEnabled;
   @override
   String? get startupError => _startupError;
   bool get supported => Platform.isWindows;
@@ -138,7 +144,9 @@ class DisplayController extends DisplayModel {
 
   void _updateProtection() {
     final api = _win;
-    if (api == null) return;
+    // Avoid changing capture affinity or touching the preview pipeline in
+    // safe UI mode. This is the default on Windows.
+    if (api == null || !_liveCaptureEnabled) return;
     final windows = api.ownWindowHandles();
     _affinityAccepted = windows.isNotEmpty;
     final newPaused = <String>{};
@@ -165,10 +173,10 @@ class DisplayController extends DisplayModel {
     }
   }
 
-  void _configureCapture() => _worker?.configure(_monitors, _paused, _fps);
+  void _configureCapture() => _worker?.configure(_monitors, pausedIds, _fps);
 
   void _onCaptureEvent(CaptureEvent event) {
-    if (_closed) return;
+    if (_closed || !_liveCaptureEnabled) return;
     switch (event) {
       case CaptureFailure(:final monitorId, :final message):
         _errors[monitorId] = message;
@@ -233,6 +241,41 @@ class DisplayController extends DisplayModel {
     final next = value.clamp(2, 15);
     if (next == _fps) return;
     _fps = next;
+    _configureCapture();
+    notifyListeners();
+  }
+
+  @override
+  void setLiveCaptureEnabled(bool value) {
+    if (_closed || _liveCaptureEnabled == value) return;
+    _liveCaptureEnabled = value;
+    if (!value) {
+      // Immediately stop the worker and release buffered preview images.
+      // The normal desktop and Windows display settings remain untouched.
+      final api = _win;
+      if (api != null) {
+        try {
+          for (final hwnd in api.ownWindowHandles()) {
+            api.setWindowDisplayAffinity(hwnd, 0);
+          }
+        } catch (_) {
+          // Pausing capture must still work even if a window just closed.
+        }
+      }
+      _paused.clear();
+      _affinityAccepted = false;
+      for (final image in _frames.values) {
+        _retireImage(image);
+      }
+      _frames.clear();
+      _captureFrames.clear();
+      _errors.clear();
+      for (final monitor in _monitors) {
+        _frameEpoch[monitor.id] = (_frameEpoch[monitor.id] ?? 0) + 1;
+      }
+    } else {
+      _updateProtection();
+    }
     _configureCapture();
     notifyListeners();
   }
