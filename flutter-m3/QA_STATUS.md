@@ -1,3 +1,22 @@
+# QA：v0.5.3 性能隔离修复（2026-12-02）
+
+| 检查 | 状态 | 证据 |
+|---|---|---|
+| 周期性 Win32 窗口扫描移至 Dart isolate | SOURCE VERIFIED | 新增 `window_routing_service.dart`，控制器只发送显示器快照 |
+| Windows 宿主不再直接调用 WindowRouter.scan | SOURCE VERIFIED | DisplayController 不持有 `WindowRouter` 实例 |
+| M3 首页缩略图绘制节流（300ms） | SOURCE VERIFIED | 只在缩略图到期时 decode + notifyListeners |
+| 控制子窗口仍接收较新的原始帧 | SOURCE VERIFIED | 最新 `_captureFrames` 与缩略图解码分离 |
+| DIB 字节零额外堆复制视图 | SOURCE VERIFIED | `capture(copyPixels:false)` + TransferableTypedData 即时复制 |
+| 隔离器快照/节流逻辑回归测试 | TEST ADDED, NOT RUN | 新增 6 项测试 |
+| PR #1 八个界面文件 | EXACT HASH MATCH | 所有原 UI 文件保持不变 |
+| Flutter analyze、flutter test | NOT RUN | 当前运行环境没有 Flutter SDK |
+| Windows x64 Release 构建及 HDMI 实机 30 分钟负载 | NOT VERIFIED | 需用户 Windows 构建及真机验证 |
+| 原液态玻璃效果的 GPU 卡顿因素 | NOT RULED OUT | 不改外观，仍需分离诊断 |
+
+**结论：静态代码修改已提交；没有证据宣称主机卡顿完全消除。** 8fps GDI 与原生桌面 60Hz 仍存在性能差距。
+
+---
+
 # QA 补充：MobaXterm 自动路由与性能修复（2026-12-02）
 
 | 检查 | 状态 | 说明 |
