@@ -36,7 +36,9 @@ class FrameChangeFilter {
     return changed;
   }
 
-  void forget(String id) => _lastSent.remove(id);
+  void forget(String id) {
+    _lastSent.remove(id);
+  }
 
   void clear() => _lastSent.clear();
 
