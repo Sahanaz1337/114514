@@ -167,8 +167,8 @@ class _ScreenWindowState extends State<ScreenWindow> {
   void dispose() {
     HardwareKeyboard.instance.removeHandler(_onEmergencyRelease);
     _poll?.cancel();
-    // Release the global Windows button if the user closes the child mid-drag.
-    unawaited(_send('screenCancel', {}));
+    // Release any held input AND re-enable dashboard thumbnail decoding.
+    unawaited(_send('screenClosed', {}));
     _retireFrame(_frame);
     super.dispose();
   }
