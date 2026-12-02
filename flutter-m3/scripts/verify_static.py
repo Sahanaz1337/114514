@@ -30,7 +30,7 @@ for path in files:
 all_code = '\n'.join(x.read_text('utf-8') for x in files)
 for symbol in ['EnumDisplayMonitors','CreateDIBSection','StretchBlt','SendInput',
                'SetWindowDisplayAffinity','Isolate.spawn','useMaterial3: true',
-               'PointerScrollEvent','previewToDesktop','ThemeMode.dark',
+               'PointerScrollEvent','previewToDesktop','darkTheme: AppTheme.make',
                'Win32GdiCaptureSession']:
     assert symbol in all_code, f'Missing required feature {symbol}'
 for prohibited in ['CreateRemoteThread','WriteProcessMemory','OpenProcess',

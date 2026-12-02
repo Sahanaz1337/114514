@@ -122,7 +122,6 @@ typedef _StretchBltNative = Int32 Function(IntPtr, Int32, Int32, Int32,
 typedef _SendInputNative = Uint32 Function(Uint32, Pointer<WinInput>, Int32);
 typedef _SetCursorPosNative = Int32 Function(Int32, Int32);
 typedef _GetCursorPosNative = Int32 Function(Pointer<WinPoint>);
-typedef _GetForegroundWindowNative = IntPtr Function();
 typedef _GetWindowRectNative = Int32 Function(IntPtr, Pointer<WinRect>);
 typedef _GetWindowThreadProcessIdNative = Uint32 Function(IntPtr, Pointer<Uint32>);
 typedef _GetCurrentProcessIdNative = Uint32 Function();
@@ -170,8 +169,6 @@ class Win32Api {
         int Function(int, int)>('SetCursorPos');
     getCursorPos = user32.lookupFunction<_GetCursorPosNative,
         int Function(Pointer<WinPoint>)>('GetCursorPos');
-    getForegroundWindow = user32.lookupFunction<_GetForegroundWindowNative,
-        int Function()>('GetForegroundWindow');
     getWindowRect = user32.lookupFunction<_GetWindowRectNative,
         int Function(int, Pointer<WinRect>)>('GetWindowRect');
     getWindowThreadProcessId = user32.lookupFunction<_GetWindowThreadProcessIdNative,
@@ -206,7 +203,6 @@ class Win32Api {
   late final int Function(int, Pointer<WinInput>, int) sendInput;
   late final int Function(int, int) setCursorPos;
   late final int Function(Pointer<WinPoint>) getCursorPos;
-  late final int Function() getForegroundWindow;
   late final int Function(int, Pointer<WinRect>) getWindowRect;
   late final int Function(int, Pointer<Uint32>) getWindowThreadProcessId;
   late final int Function() getCurrentProcessId;
@@ -218,8 +214,7 @@ class Win32Api {
 
   static Win32Api? _callbackApi;
   static List<MonitorInfo>? _callbackMonitors;
-  static int _ownedWindow = 0;
-  static int _ownedArea = 0;
+  static List<int>? _callbackWindows;
 
   static int _monitorCallback(
       int handle, int hdc, Pointer<WinRect> rect, int data) {
@@ -282,39 +277,26 @@ class Win32Api {
     final processId = calloc<Uint32>();
     try {
       api.getWindowThreadProcessId(hwnd, processId);
-      if (processId.value != api.getCurrentProcessId()) return 1;
-      final rect = api.windowBounds(hwnd);
-      if (rect == null) return 1;
-      final area = (rect.right - rect.left) * (rect.bottom - rect.top);
-      if (area > _ownedArea) {
-        _ownedWindow = hwnd;
-        _ownedArea = area;
-      }
+      if (processId.value == data) _callbackWindows?.add(hwnd);
     } finally {
       calloc.free(processId);
     }
     return 1;
   }
 
-  int ownWindowHandle() {
-    final foreground = getForegroundWindow();
-    final processId = calloc<Uint32>();
-    try {
-      if (foreground != 0) {
-        getWindowThreadProcessId(foreground, processId);
-        if (processId.value == getCurrentProcessId()) return foreground;
-      }
-    } finally {
-      calloc.free(processId);
-    }
-    _ownedWindow = 0;
-    _ownedArea = 0;
+  List<int> ownWindowHandles() {
+    final previousApi = _callbackApi;
+    final previousWindows = _callbackWindows;
+    final windows = <int>[];
     _callbackApi = this;
+    _callbackWindows = windows;
     try {
-      _enumWindows(Pointer.fromFunction<_WindowEnumProc>(_windowCallback, 0), 0);
-      return _ownedWindow;
+      _enumWindows(Pointer.fromFunction<_WindowEnumProc>(_windowCallback, 0),
+          getCurrentProcessId());
+      return windows;
     } finally {
-      _callbackApi = null;
+      _callbackApi = previousApi;
+      _callbackWindows = previousWindows;
     }
   }
 
@@ -370,12 +352,12 @@ class Win32Api {
     }
   }
 
-  bool isOnOwnWindow(DesktopPoint p) {
-    final bounds = windowBounds(ownWindowHandle());
-    return bounds != null &&
-        p.x >= bounds.left && p.x < bounds.right &&
-        p.y >= bounds.top && p.y < bounds.bottom;
-  }
+  bool _isOnWindow(DesktopPoint p, DesktopRect bounds) =>
+      p.x >= bounds.left && p.x < bounds.right &&
+      p.y >= bounds.top && p.y < bounds.bottom;
+
+  List<DesktopRect> _ownWindowBounds() =>
+      ownWindowHandles().map(windowBounds).nonNulls.toList();
 
   static const _leftDown = 0x0002;
   static const _leftUp = 0x0004;
@@ -393,7 +375,8 @@ class Win32Api {
 
   Future<void> clickOrDrag(List<DesktopPoint> points, int buttons) async {
     if (points.isEmpty) return;
-    if (points.any(isOnOwnWindow)) {
+    final windows = _ownWindowBounds();
+    if (windows.any((bounds) => points.any((p) => _isOnWindow(p, bounds)))) {
       throw StateError('已阻止操作本控制台窗口，防止无限递归');
     }
     final original = cursorPosition();
@@ -426,7 +409,9 @@ class Win32Api {
   }
 
   Future<void> wheelAt(DesktopPoint point, double dy) async {
-    if (dy == 0 || isOnOwnWindow(point)) return;
+    if (dy == 0 || _ownWindowBounds().any((bounds) => _isOnWindow(point, bounds))) {
+      return;
+    }
     final original = cursorPosition();
     if (setCursorPos(point.x, point.y) == 0) {
       throw StateError('SetCursorPos failed: ${getLastError()}');

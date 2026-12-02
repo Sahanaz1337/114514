@@ -1,737 +1,685 @@
-import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
+import 'dart:async';
+import 'dart:math' as math;
+import 'dart:ui' as ui;
 
-import '../controller/display_controller.dart';
+import 'package:flutter/gestures.dart';
+import 'package:flutter/material.dart';
+import 'package:liquid_glass_widgets/liquid_glass_widgets.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../controller/display_model.dart';
 import '../core/monitor.dart';
-import '../theme/app_theme.dart';
-import 'monitor_preview.dart';
+import 'device_card_grid.dart';
+import 'empty_state.dart';
+import 'screen_artwork.dart';
+import 'windows_chrome.dart';
 
 class DashboardScreen extends StatefulWidget {
-  const DashboardScreen({super.key,
+  const DashboardScreen({
+    super.key,
     required this.displays,
-    required this.isDark,
-    required this.onThemeChanged,
+    required this.onOpen,
+    this.previewTools,
+    this.showWindowControls = false,
   });
 
-  final DisplayController displays;
-  final bool isDark;
-  final ValueChanged<bool> onThemeChanged;
+  final DisplayModel displays;
+  final Future<void> Function(MonitorInfo, String) onOpen;
+  final Widget? previewTools;
+  final bool showWindowControls;
 
   @override
   State<DashboardScreen> createState() => _DashboardScreenState();
 }
 
-class _DashboardScreenState extends State<DashboardScreen> {
-  int _tab = 0;
+class _DashboardScreenState extends State<DashboardScreen>
+    with SingleTickerProviderStateMixin {
+  static const _favoritesKey = 'favoriteDisplays';
+  static const _collapsedWidth = 64.0;
+  final _favorites = <String>{};
+  late final Future<SharedPreferences> _preferences;
+  late final AnimationController _sidebar;
+  Future<void> _pendingSave = Future.value();
+  bool _favoritesOnly = false;
+  bool _draggingSidebar = false;
+  bool _grid = true;
+  String _query = '';
 
-  void _error(Object error) {
+  @override
+  void initState() {
+    super.initState();
+    _sidebar = AnimationController(vsync: this, value: 1);
+    _preferences = SharedPreferences.getInstance();
+    unawaited(_restoreFavorites());
+  }
+
+  @override
+  void dispose() {
+    _sidebar.dispose();
+    super.dispose();
+  }
+
+  void _settleSidebar({required bool collapse}) {
+    if (_draggingSidebar) setState(() => _draggingSidebar = false);
+    final target = collapse ? 0.0 : 1.0;
+    _sidebar.animateTo(
+      target,
+      duration: Duration(
+        milliseconds: 150 + (120 * (_sidebar.value - target).abs()).round(),
+      ),
+      curve: Curves.easeOutCubic,
+    );
+  }
+
+  Future<void> _restoreFavorites() async {
+    try {
+      final preferences = await _preferences;
+      if (!mounted) return;
+      setState(
+        () => _favorites.addAll(
+          preferences.getStringList(_favoritesKey) ?? const [],
+        ),
+      );
+    } catch (_) {
+      // Displays are still available if preferences cannot be loaded.
+    }
+  }
+
+  Future<void> _toggleFavorite(String id) async {
+    try {
+      final preferences = await _preferences;
+      if (!mounted) return;
+      setState(() {
+        if (!_favorites.remove(id)) _favorites.add(id);
+      });
+      final snapshot = _favorites.toList();
+      final save = _pendingSave.then(
+        (_) => preferences.setStringList(_favoritesKey, snapshot),
+      );
+      _pendingSave = save.then<void>(
+        (_) {},
+        onError: (Object _, StackTrace __) {},
+      );
+      if (!await save) _showError('无法保存收藏');
+    } catch (_) {
+      _showError('无法保存收藏');
+    }
+  }
+
+  void _showError(String message) {
     if (!mounted) return;
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
-      ..showSnackBar(SnackBar(
-        content: Text(error.toString(), maxLines: 3,
-          overflow: TextOverflow.ellipsis),
-      ));
+      ..showSnackBar(SnackBar(content: Text(message)));
   }
 
-  void _onAction(List<DesktopPoint> points, int buttons) {
-    widget.displays.action(points, buttons).catchError(_error);
-  }
-
-  void _onScroll(DesktopPoint point, double delta) {
-    widget.displays.scrollAt(point, delta).catchError(_error);
+  Future<void> _open(MonitorInfo monitor, String title) async {
+    try {
+      await widget.onOpen(monitor, title);
+    } catch (_) {
+      _showError('无法打开$title');
+    }
   }
 
   @override
-  Widget build(BuildContext context) {
-    final t = Theme.of(context);
-    return AnimatedBuilder(
-      animation: widget.displays,
-      builder: (context, child) {
-        return LayoutBuilder(builder: (context, constraints) {
-          final wide = constraints.maxWidth >= 1000;
-          return Scaffold(
-            body: Row(children: [
-              if (wide) ...[
-                _SideNav(tab: _tab, onChange: (i) => setState(() => _tab = i)),
-                VerticalDivider(width: 1,
-                    color: t.colorScheme.outlineVariant.withValues(alpha: .36)),
-              ],
-              Expanded(child: _tab == 0
-                  ? _mainContent(context)
-                  : _settingsContent(context)),
-            ]),
-            bottomNavigationBar: wide ? null : NavigationBar(
-              selectedIndex: _tab,
-              onDestinationSelected: (i) => setState(() => _tab = i),
-              destinations: const [
-                NavigationDestination(
-                  icon: Icon(Icons.space_dashboard_outlined),
-                  selectedIcon: Icon(Icons.space_dashboard_rounded),
-                  label: '控制台',
-                ),
-                NavigationDestination(
-                  icon: Icon(Icons.tune_rounded), label: '偏好设置',
-                ),
-              ],
-            ),
-          );
-        });
-      },
-    );
-  }
-
-  Widget _mainContent(BuildContext context) {
-    final t = Theme.of(context);
-    final colors = t.colorScheme;
-    final d = widget.displays;
-    return CustomScrollView(slivers: [
-      SliverToBoxAdapter(child: Center(child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 1460),
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(28, 32, 28, 46),
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            _header(context, '工作台', '在主屏幕查看与操作 Windows 扩展桌面'),
-            const SizedBox(height: 26),
-            _HeroCard(
-              count: d.connectedCount,
-              dark: widget.isDark,
-              onRescan: d.detectNow,
-            ),
-            const SizedBox(height: 20),
-            if (d.startupError != null) ...[
-              _NoticeBar(
-                icon: Icons.error_outline_rounded,
-                text: d.startupError!,
-                background: colors.errorContainer,
-                foreground: colors.onErrorContainer,
-              ),
-              const SizedBox(height: 18),
-            ],
-            if (d.connectedCount <= 1) ...[
-              _NoticeBar(
-                icon: Icons.cable_rounded,
-                text: d.connectedCount == 1
-                    ? '当前仅识别到 1 台显示器。连接 HDMI 后，请按 Win + P 选择「扩展」，再点击重新检测。'
-                    : '尚未检测到屏幕。请确认 Windows 已识别显示器。',
-                background: colors.secondaryContainer,
-                foreground: colors.onSecondaryContainer,
-              ),
-              const SizedBox(height: 20),
-            ],
-            _MetricRow(displays: d),
-            const SizedBox(height: 28),
-            LayoutBuilder(builder: (context, box) {
-              final compact = box.maxWidth < 760;
-              return Wrap(
-                crossAxisAlignment: WrapCrossAlignment.center,
-                alignment: WrapAlignment.spaceBetween,
-                spacing: 14,
-                runSpacing: 14,
-                children: [
-                  Column(crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text('实时显示器', style: t.textTheme.headlineSmall),
-                      const SizedBox(height: 5),
-                      Text('点击画面进行操作 · 鼠标拖拽会在松开后回放',
-                        style: t.textTheme.bodyMedium?.copyWith(
-                          color: colors.onSurfaceVariant)),
-                    ],
-                  ),
-                  Row(mainAxisSize: MainAxisSize.min, children: [
-                    SegmentedButton<PreviewLayout>(
-                      showSelectedIcon: false,
-                      segments: const [
-                        ButtonSegment(value: PreviewLayout.overview,
-                          icon: Icon(Icons.view_column_rounded, size: 18),
-                          label: Text('双屏')),
-                        ButtonSegment(value: PreviewLayout.focus,
-                          icon: Icon(Icons.crop_free_rounded, size: 18),
-                          label: Text('聚焦')),
-                      ],
-                      selected: {d.layout},
-                      onSelectionChanged: (items) => d.changeLayout(items.first),
-                    ),
-                    if (!compact) ...[
-                      const SizedBox(width: 10),
-                      IconButton.filledTonal(
-                        tooltip: '重新检测显示器',
-                        onPressed: d.detectNow,
-                        icon: const Icon(Icons.refresh_rounded),
+  Widget build(BuildContext context) => Scaffold(
+    body: LayoutBuilder(
+      builder: (context, size) {
+        final color = Theme.of(context).colorScheme;
+        final travel =
+            (size.maxWidth * .20).clamp(138.0, 240.0) - _collapsedWidth;
+        return AnimatedBuilder(
+          animation: _sidebar,
+          child: ListenableBuilder(
+            listenable: widget.displays,
+            builder: (context, _) => _workspace(context),
+          ),
+          builder: (context, workspace) {
+            final width = _collapsedWidth + _sidebar.value * travel;
+            final labelOpacity = ((width - 86) / 46).clamp(0.0, 1.0);
+            return Row(
+              children: [
+                SizedBox(
+                  width: width,
+                  child: Material(
+                    color: color.surfaceContainer,
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(10, 18, 10, 12),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          _destination(
+                            context,
+                            '收藏',
+                            Icons.star_outline_rounded,
+                            true,
+                            labelOpacity,
+                          ),
+                          const SizedBox(height: 4),
+                          _destination(
+                            context,
+                            '设备',
+                            Icons.desktop_windows_outlined,
+                            false,
+                            labelOpacity,
+                          ),
+                          const Spacer(),
+                          _sidebarControl(context, travel),
+                        ],
                       ),
-                    ],
-                  ]),
-                ],
-              );
-            }),
-            const SizedBox(height: 20),
-            _screensSection(context),
-            const SizedBox(height: 22),
-            _operationsStrip(context),
-            const SizedBox(height: 18),
-            _NoticeBar(
-              icon: Icons.info_outline_rounded,
-              text: '安全优先：控制台所在屏幕默认不做自我镜像。点击扩展屏进行控制；两个屏幕共用一个 Windows 鼠标与键盘焦点。',
-              background: colors.surfaceContainer,
-              foreground: colors.onSurfaceVariant,
-            ),
-          ]),
-        ),
-      ))),
-    ]);
-  }
-
-  Widget _screensSection(BuildContext context) {
-    final d = widget.displays;
-    final all = d.monitors;
-    if (all.isEmpty) {
-      return const _MissingMonitorCard(label: '等待 Windows 显示器',
-        detail: '程序启动后会自动读取显示器拓扑');
-    }
-    if (d.layout == PreviewLayout.focus) {
-      final selected = all.where((m) => m.id == d.activeMonitorId).firstOrNull
-          ?? all.first;
-      return Center(child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 1040),
-        child: _monitorCard(selected),
-      ));
-    }
-    return LayoutBuilder(builder: (context, box) {
-      final sideBySide = box.maxWidth >= 920;
-      final cards = [
-        for (final monitor in all) _monitorCard(monitor),
-        if (all.length == 1)
-          const _MissingMonitorCard(
-            label: '扩展屏幕待连接',
-            detail: '连接 HDMI / DP · Win + P → 扩展 · 重新检测',
-          ),
-      ];
-      if (sideBySide) {
-        return Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          for (var i = 0; i < cards.length; i++) ...[
-            if (i > 0) const SizedBox(width: 16),
-            Expanded(child: cards[i]),
-          ],
-        ]);
-      }
-      return Column(children: [
-        for (var i = 0; i < cards.length; i++) ...[
-          if (i > 0) const SizedBox(height: 16),
-          cards[i],
-        ],
-      ]);
-    });
-  }
-
-  Widget _monitorCard(MonitorInfo monitor) {
-    final d = widget.displays;
-    return MonitorPreview(
-      key: ValueKey(monitor.id),
-      monitor: monitor,
-      image: d.frameFor(monitor.id),
-      paused: d.pausedIds.contains(monitor.id),
-      error: d.issueFor(monitor.id),
-      selected: d.activeMonitorId == monitor.id,
-      onSelect: () {
-        d.chooseMonitor(monitor.id);
-      },
-      onFocus: () {
-        d.chooseMonitor(monitor.id);
-        d.changeLayout(PreviewLayout.focus);
-      },
-      onAction: (points, buttons) async => _onAction(points, buttons),
-      onScroll: (point, delta) async => _onScroll(point, delta),
-    );
-  }
-
-  Widget _operationsStrip(BuildContext context) {
-    final t = Theme.of(context);
-    final d = widget.displays;
-    final colors = t.colorScheme;
-    return Card(child: Padding(
-      padding: const EdgeInsets.all(22),
-      child: Wrap(
-        spacing: 20,
-        runSpacing: 12,
-        alignment: WrapAlignment.spaceBetween,
-        crossAxisAlignment: WrapCrossAlignment.center,
-        children: [
-          Row(mainAxisSize: MainAxisSize.min, children: [
-            Icon(Icons.shield_outlined, color: colors.primary),
-            const SizedBox(width: 10),
-            Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text('防递归与录屏', style: t.textTheme.titleMedium),
-              Text(d.recordingMode ? '录屏兼容已开启' : '优先排除控制台自身画面',
-                style: t.textTheme.bodySmall?.copyWith(
-                    color: colors.onSurfaceVariant)),
-            ]),
-          ]),
-          Switch.adaptive(
-            value: d.recordingMode,
-            onChanged: d.setRecordingMode,
-          ),
-          Text(d.recordingMode ? '录屏兼容' : '防套娃模式',
-              style: t.textTheme.labelLarge),
-          OutlinedButton.icon(
-            onPressed: () => setState(() => _tab = 1),
-            icon: const Icon(Icons.tune_rounded),
-            label: const Text('更多设置'),
-          ),
-        ],
-      ),
-    ));
-  }
-
-  Widget _settingsContent(BuildContext context) {
-    final t = Theme.of(context);
-    final d = widget.displays;
-    final scheme = t.colorScheme;
-    return SingleChildScrollView(
-      child: Center(child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 960),
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(28, 32, 28, 52),
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            _header(context, '偏好设置', 'Material 3 外观 · 画面质量 · 兼容性'),
-            const SizedBox(height: 28),
-            _SettingsCard(
-              icon: Icons.palette_rounded,
-              title: '圆润设计语言',
-              description: '统一粗体中文、M3 动态配色与大圆角',
-              child: SegmentedButton<bool>(
-                showSelectedIcon: false,
-                segments: const [
-                  ButtonSegment(value: true, icon: Icon(Icons.dark_mode_rounded),
-                    label: Text('深色')),
-                  ButtonSegment(value: false, icon: Icon(Icons.light_mode_rounded),
-                    label: Text('浅色')),
-                ],
-                selected: {widget.isDark},
-                onSelectionChanged: (values) =>
-                    widget.onThemeChanged(values.first),
-              ),
-            ),
-            const SizedBox(height: 16),
-            _SettingsCard(
-              icon: Icons.speed_rounded,
-              title: '预览刷新频率',
-              description: 'GDI 兼容捕获 · 不修改显示器真实刷新率',
-              child: Row(children: [
-                Expanded(child: Slider(
-                  value: d.fps.toDouble(),
-                  min: 2,
-                  max: 15,
-                  divisions: 13,
-                  label: '${d.fps} FPS',
-                  onChanged: (value) => d.changeFps(value.round()),
-                )),
-                const SizedBox(width: 8),
-                Container(
-                  padding: const EdgeInsets.all(11),
-                  decoration: BoxDecoration(
-                    color: scheme.primaryContainer,
-                    borderRadius: BorderRadius.circular(14),
+                    ),
                   ),
-                  child: Text('${d.fps} FPS',
-                    style: t.textTheme.labelLarge?.copyWith(
-                      color: scheme.onPrimaryContainer)),
                 ),
-              ]),
-            ),
-            const SizedBox(height: 16),
-            _SettingsCard(
-              icon: Icons.video_camera_back_rounded,
-              title: '录屏兼容模式',
-              description: '开启后允许 OBS 等工具录制控制台，并暂停本窗口所在屏幕的预览以防套娃',
-              child: Switch.adaptive(
-                value: d.recordingMode,
-                onChanged: d.setRecordingMode,
-              ),
-            ),
-            const SizedBox(height: 16),
-            _SettingsCard(
-              icon: Icons.shield_moon_rounded,
-              title: '强化防套娃（默认开启）',
-              description: '即使系统允许捕获排除，也始终暂停控制台所在屏幕，避免某些 GDI/录屏组合出现镜像循环',
-              child: Switch.adaptive(
-                value: d.forceSafePreview,
-                onChanged: d.setForceSafePreview,
-              ),
-            ),
-            const SizedBox(height: 16),
-            _SettingsCard(
-              icon: Icons.refresh_rounded,
-              title: '重新检测显示器',
-              description: '支持 HDMI 热插拔与屏幕位置变更，不自动修改 Windows 扩展模式',
-              child: OutlinedButton.icon(
-                onPressed: d.detectNow,
-                icon: const Icon(Icons.refresh_rounded),
-                label: const Text('立即检测'),
-              ),
-            ),
-            const SizedBox(height: 22),
-            _NoticeBar(
-              icon: Icons.lock_outline_rounded,
-              text: 'Windows 用户态权限范围内运行：无驱动、无注册表更改、无注入、无管理服务。受保护视频与 UAC 安全桌面不能保证捕获或输入。',
-              background: scheme.surfaceContainer,
-              foreground: scheme.onSurfaceVariant,
-            ),
-            const SizedBox(height: 18),
-            Text('DUAL SCREEN STUDIO  ·  v0.5.0  ·  Flutter / Material 3',
-                style: t.textTheme.labelSmall?.copyWith(
-                    color: scheme.onSurfaceVariant)),
-          ]),
-        ),
-      )),
+                VerticalDivider(width: 1, color: color.outlineVariant),
+                Expanded(child: workspace!),
+              ],
+            );
+          },
+        );
+      },
+    ),
+  );
+
+  Widget _sidebarControl(BuildContext context, double travel) {
+    final colors = Theme.of(context).colorScheme;
+    final collapsed = _sidebar.value == 0 && !_draggingSidebar;
+    final rotation = Curves.easeInOut.transform(
+      (1 - _sidebar.value / .7).clamp(0.0, 1.0),
     );
-  }
+    void activate() => _settleSidebar(collapse: !collapsed);
 
-  Widget _header(BuildContext context, String heading, String subtitle) {
-    final t = Theme.of(context);
-    final colors = t.colorScheme;
-    return Wrap(
-      alignment: WrapAlignment.spaceBetween,
-      crossAxisAlignment: WrapCrossAlignment.center,
-      spacing: 18,
-      runSpacing: 12,
-      children: [
-        Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Row(mainAxisSize: MainAxisSize.min, children: [
-            Icon(Icons.auto_awesome_rounded, size: 16, color: colors.primary),
-            const SizedBox(width: 6),
-            Text('MATERIAL 3 DESKTOP',
-              style: t.textTheme.labelSmall?.copyWith(color: colors.primary)),
-          ]),
-          const SizedBox(height: 10),
-          Text(heading, style: t.textTheme.headlineLarge),
-          const SizedBox(height: 6),
-          Text(subtitle, style: t.textTheme.bodyMedium?.copyWith(
-              color: colors.onSurfaceVariant)),
-        ]),
-        Row(mainAxisSize: MainAxisSize.min, children: [
-          IconButton.filledTonal(
-            tooltip: '切换${widget.isDark ? '浅色' : '深色'}模式',
-            onPressed: () => widget.onThemeChanged(!widget.isDark),
-            icon: Icon(widget.isDark
-                ? Icons.light_mode_rounded : Icons.dark_mode_rounded),
-          ),
-          const SizedBox(width: 10),
-          OutlinedButton.icon(
-            onPressed: () {
-              Clipboard.setData(const ClipboardData(text: 'Win + P → 扩展'));
-              ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(content: Text('已复制 Windows 扩展屏操作提示')));
-            },
-            icon: const Icon(Icons.cable_rounded, size: 17),
-            label: const Text('Win + P  扩展'),
-          ),
-        ]),
-      ],
-    );
-  }
-}
-
-class _SideNav extends StatelessWidget {
-  const _SideNav({required this.tab, required this.onChange});
-  final int tab;
-  final ValueChanged<int> onChange;
-
-  @override
-  Widget build(BuildContext context) {
-    final t = Theme.of(context);
     return SizedBox(
-      width: 264,
-      child: Column(children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(20, 27, 14, 23),
-          child: Row(children: [
-            Container(
-              width: 44, height: 44,
-              decoration: BoxDecoration(
-                gradient: const LinearGradient(colors: [
-                  AppTheme.accent, AppTheme.accentSky,
-                ]),
-                borderRadius: BorderRadius.circular(16),
+      height: 44,
+      child: Stack(
+        alignment: Alignment.centerRight,
+        children: [
+          Positioned.fill(
+            top: 5,
+            bottom: 5,
+            child: IgnorePointer(
+              child: Opacity(
+                opacity: (_sidebar.value * 8).clamp(0.0, 1.0),
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: Color.alphaBlend(
+                      colors.primary.withValues(alpha: .06),
+                      colors.surfaceContainerHighest,
+                    ),
+                    border: Border.all(color: colors.outlineVariant),
+                    borderRadius: BorderRadius.circular(11),
+                  ),
+                  child: CustomPaint(
+                    painter: _SidebarRailMarks(colors.outline),
+                  ),
+                ),
               ),
-              child: const Icon(Icons.desktop_windows_rounded,
-                  color: Colors.white, size: 25),
             ),
-            const SizedBox(width: 12),
-            Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text('双屏工作台', style: t.textTheme.titleMedium),
-              Text('DESKTOP STUDIO', style: t.textTheme.labelSmall?.copyWith(
-                  color: t.colorScheme.primary)),
-            ]),
-          ]),
-        ),
-        Expanded(child: NavigationRail(
-          extended: true,
-          labelType: NavigationRailLabelType.none,
-          selectedIndex: tab,
-          onDestinationSelected: onChange,
-          leading: const SizedBox(height: 9),
-          destinations: const [
-            NavigationRailDestination(
-              icon: Icon(Icons.space_dashboard_outlined),
-              selectedIcon: Icon(Icons.space_dashboard_rounded),
-              label: Text('控制台'),
-            ),
-            NavigationRailDestination(
-              icon: Icon(Icons.tune_outlined),
-              selectedIcon: Icon(Icons.tune_rounded),
-              label: Text('偏好设置'),
-            ),
-          ],
-        )),
-        Padding(
-          padding: const EdgeInsets.all(20),
-          child: Container(
-            padding: const EdgeInsets.all(14),
-            decoration: BoxDecoration(
-              color: t.colorScheme.surfaceContainerLow,
-              borderRadius: BorderRadius.circular(18),
-            ),
-            child: Row(children: [
-              Icon(Icons.verified_user_rounded,
-                  color: t.colorScheme.primary, size: 20),
-              const SizedBox(width: 9),
-              Expanded(child: Text('不触碰系统底层',
-                  style: t.textTheme.labelSmall)),
-            ]),
           ),
-        ),
-      ]),
+          Tooltip(
+            message: collapsed ? '展开侧栏' : '向左拖动收起侧栏',
+            excludeFromSemantics: true,
+            child: Semantics(
+              button: true,
+              label: collapsed ? '展开侧栏' : '收起侧栏',
+              onTap: activate,
+              child: FocusableActionDetector(
+                actions: {
+                  ActivateIntent: CallbackAction<ActivateIntent>(
+                    onInvoke: (_) {
+                      activate();
+                      return null;
+                    },
+                  ),
+                },
+                mouseCursor: collapsed
+                    ? SystemMouseCursors.click
+                    : _draggingSidebar
+                    ? SystemMouseCursors.grabbing
+                    : SystemMouseCursors.grab,
+                child: GestureDetector(
+                  key: const ValueKey('sidebar-thumb'),
+                  behavior: HitTestBehavior.opaque,
+                  excludeFromSemantics: true,
+                  dragStartBehavior: DragStartBehavior.down,
+                  onTap: collapsed ? activate : null,
+                  onHorizontalDragStart: collapsed
+                      ? null
+                      : (_) {
+                          _sidebar.stop();
+                          setState(() => _draggingSidebar = true);
+                        },
+                  onHorizontalDragUpdate: collapsed
+                      ? null
+                      : (details) {
+                          _sidebar.value +=
+                              (details.primaryDelta ?? 0) / travel;
+                        },
+                  onHorizontalDragEnd: collapsed
+                      ? null
+                      : (details) {
+                          final momentum =
+                              ((details.primaryVelocity ?? 0) * .16 / travel)
+                                  .clamp(-.55, .55);
+                          _settleSidebar(
+                            collapse: _sidebar.value + momentum < .52,
+                          );
+                        },
+                  onHorizontalDragCancel: collapsed
+                      ? null
+                      : () => _settleSidebar(collapse: false),
+                  child: SizedBox.square(
+                    dimension: 44,
+                    child: Center(
+                      child: Builder(
+                        builder: (context) {
+                          final focused = Focus.of(context).hasFocus;
+                          return DecoratedBox(
+                            decoration: BoxDecoration(
+                              color: Colors.white,
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(
+                                color: focused
+                                    ? colors.primary
+                                    : const Color(0xFFE1E7E3),
+                                width: focused ? 2 : 1,
+                              ),
+                              boxShadow: const [
+                                BoxShadow(
+                                  color: Color(0x200A251B),
+                                  blurRadius: 5,
+                                  offset: Offset(0, 2),
+                                ),
+                              ],
+                            ),
+                            child: SizedBox.square(
+                              dimension: 28,
+                              child: Center(
+                                child: Transform.rotate(
+                                  key: const ValueKey('sidebar-arrow'),
+                                  angle: rotation * math.pi,
+                                  child: const Icon(
+                                    Icons.keyboard_double_arrow_left_rounded,
+                                    color: Color(0xFF28433A),
+                                    size: 17,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
     );
   }
-}
 
-class _HeroCard extends StatelessWidget {
-  const _HeroCard({required this.count,
-      required this.dark, required this.onRescan});
-  final int count;
-  final bool dark;
-  final VoidCallback onRescan;
-
-  @override
-  Widget build(BuildContext context) {
-    final t = Theme.of(context);
-    return Container(
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: dark
-              ? const [Color(0xFF2B2954), Color(0xFF1A2A47), Color(0xFF1B2634)]
-              : const [Color(0xFFE6E3FF), Color(0xFFE6F4FF), Color(0xFFF0EAFE)],
-        ),
-        borderRadius: BorderRadius.circular(32),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 30, vertical: 27),
-        child: Wrap(spacing: 24, runSpacing: 16,
-          alignment: WrapAlignment.spaceBetween,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          children: [
-            Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text('ONE DESKTOP · TWO SCREENS',
-                style: t.textTheme.labelSmall?.copyWith(
-                  color: dark ? const Color(0xFFBFBBFE) : const Color(0xFF6457C7))),
-              const SizedBox(height: 10),
-              Text('一个桌面，自在掌控双屏。',
-                style: t.textTheme.headlineSmall?.copyWith(
-                  color: dark ? Colors.white : const Color(0xFF272647))),
-              const SizedBox(height: 7),
-              Text('不改驱动，不动显示设置。在主屏控制扩展屏。',
-                style: t.textTheme.bodyMedium?.copyWith(
-                  color: dark ? const Color(0xFFD3D2E7) : const Color(0xFF56547F))),
-            ]),
-            FilledButton.tonalIcon(
-              onPressed: onRescan,
-              icon: const Icon(Icons.sync_rounded),
-              label: Text(count >= 2 ? '已连接 $count 台 · 重新检测' : '检测扩展屏'),
+  Widget _destination(
+    BuildContext context,
+    String label,
+    IconData icon,
+    bool favorites,
+    double labelOpacity,
+  ) {
+    final color = Theme.of(context).colorScheme;
+    final selected = _favoritesOnly == favorites;
+    final foreground = selected ? color.onSecondaryContainer : color.onSurface;
+    return Tooltip(
+      message: label,
+      excludeFromSemantics: true,
+      child: Semantics(
+        button: true,
+        selected: selected,
+        label: label,
+        child: Ink(
+          decoration: BoxDecoration(
+            color: selected ? color.secondaryContainer : null,
+            borderRadius: BorderRadius.circular(14),
+          ),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(14),
+            onTap: () => setState(() => _favoritesOnly = favorites),
+            child: SizedBox(
+              height: 52,
+              child: ExcludeSemantics(
+                child: Row(
+                  children: [
+                    SizedBox(width: 44, child: Icon(icon, color: foreground)),
+                    if (labelOpacity > 0)
+                      Expanded(
+                        child: Opacity(
+                          opacity: labelOpacity,
+                          child: Text(
+                            label,
+                            maxLines: 1,
+                            overflow: TextOverflow.clip,
+                            style: Theme.of(
+                              context,
+                            ).textTheme.bodyMedium?.copyWith(color: foreground),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
             ),
-          ],
+          ),
         ),
       ),
     );
   }
-}
 
-class _MetricRow extends StatelessWidget {
-  const _MetricRow({required this.displays});
-  final DisplayController displays;
+  Widget _workspace(BuildContext context) {
+    final monitors = widget.displays.monitors
+        .where((monitor) => !monitor.primary)
+        .toList();
+    final entries = [
+      for (final (index, monitor) in monitors.indexed)
+        (monitor: monitor, title: '扩展屏 ${index + 1}', alternate: index.isOdd),
+    ];
+    final byId = {for (final entry in entries) entry.monitor.id: entry};
+    final query = _query.trim().toLowerCase();
+    final visible = entries
+        .where(
+          (entry) =>
+              (!_favoritesOnly || _favorites.contains(entry.monitor.id)) &&
+              (query.isEmpty ||
+                  entry.title.toLowerCase().contains(query) ||
+                  entry.monitor.subtitle.toLowerCase().contains(query)),
+        )
+        .toList();
+    final theme = Theme.of(context);
 
-  @override
-  Widget build(BuildContext context) {
-    return LayoutBuilder(builder: (context, bounds) {
-      final entries = [
-        (Icons.monitor_rounded, '显示器', '${displays.connectedCount} 台', '真实物理屏幕'),
-        (Icons.motion_photos_on_rounded, '预览速率', '${displays.fps} FPS', '兼容性优先'),
-        (Icons.security_rounded, '画面保护', displays.recordingMode
-            ? '录屏兼容' : '防套娃', '窗口安全排除'),
-      ];
-      if (bounds.maxWidth >= 790) {
-        return Row(children: [
-          for (var i = 0; i < entries.length; i++) ...[
-            if (i > 0) const SizedBox(width: 14),
-            Expanded(child: _MetricCard(data: entries[i])),
-          ],
-        ]);
-      }
-      return Wrap(spacing: 12, runSpacing: 12, children: [
-        for (final data in entries)
-          SizedBox(width: bounds.maxWidth >= 490
-              ? (bounds.maxWidth - 12) / 2 : bounds.maxWidth,
-              child: _MetricCard(data: data)),
-      ]);
-    });
-  }
-}
-
-class _MetricCard extends StatelessWidget {
-  const _MetricCard({required this.data});
-  final (IconData, String, String, String) data;
-
-  @override
-  Widget build(BuildContext context) {
-    final (icon, title, value, detail) = data;
-    final t = Theme.of(context);
-    final s = t.colorScheme;
-    return Card(
-      margin: EdgeInsets.zero,
-      child: Padding(
-        padding: const EdgeInsets.all(21),
-        child: Row(children: [
-          Container(width: 47, height: 47,
-            decoration: BoxDecoration(
-              color: s.primaryContainer.withValues(alpha: .6),
-              borderRadius: BorderRadius.circular(17),
-            ),
-            child: Icon(icon, color: s.primary, size: 23),
+    final toolbar = Align(
+      alignment: Alignment.centerRight,
+      child: Wrap(
+        alignment: WrapAlignment.end,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        spacing: 10,
+        runSpacing: 8,
+        children: [
+          if (widget.previewTools case final previewTools?) previewTools,
+          IconButton.filledTonal(
+            tooltip: '刷新显示器',
+            onPressed: widget.displays.detectNow,
+            icon: const Icon(Icons.refresh_rounded),
           ),
-          const SizedBox(width: 14),
-          Expanded(child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(title, style: t.textTheme.labelMedium?.copyWith(
-                  color: s.onSurfaceVariant)),
-              const SizedBox(height: 2),
-              Text(value, style: t.textTheme.titleLarge),
-              Text(detail, style: t.textTheme.labelSmall?.copyWith(
-                  color: s.onSurfaceVariant)),
+          SegmentedButton<bool>(
+            showSelectedIcon: false,
+            segments: const [
+              ButtonSegment(
+                value: true,
+                icon: Icon(Icons.grid_view_rounded),
+                tooltip: '网格视图',
+              ),
+              ButtonSegment(
+                value: false,
+                icon: Icon(Icons.view_agenda_outlined),
+                tooltip: '列表视图',
+              ),
             ],
-          )),
-        ]),
+            selected: {_grid},
+            onSelectionChanged: (items) => setState(() => _grid = items.first),
+          ),
+          SizedBox(
+            width: 200,
+            child: TextField(
+              onChanged: (text) => setState(() => _query = text),
+              decoration: const InputDecoration(
+                isDense: true,
+                prefixIcon: Icon(Icons.search_rounded, size: 20),
+                hintText: '搜索显示器',
+              ),
+            ),
+          ),
+        ],
       ),
     );
-  }
-}
 
-class _MissingMonitorCard extends StatelessWidget {
-  const _MissingMonitorCard({required this.label, required this.detail});
-  final String label;
-  final String detail;
-
-  @override
-  Widget build(BuildContext context) {
-    final t = Theme.of(context);
-    final s = t.colorScheme;
-    return Card(
-      margin: EdgeInsets.zero,
-      child: Padding(
-        padding: const EdgeInsets.all(26),
-        child: Column(children: [
-          Container(
-            width: 80, height: 80,
-            decoration: BoxDecoration(
-              color: s.surfaceContainerHigh,
-              borderRadius: BorderRadius.circular(28),
-            ),
-            child: Icon(Icons.add_to_queue_rounded,
-              color: s.primary, size: 38),
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(24, 14, 24, 0),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (widget.showWindowControls)
+            WindowsWindowToolbar(content: toolbar, controlsTopInset: 8)
+          else
+            toolbar,
+          const SizedBox(height: 18),
+          Text(
+            _favoritesOnly ? '收藏的显示器' : '扩展显示器',
+            style: theme.textTheme.headlineSmall,
           ),
           const SizedBox(height: 16),
-          Text(label, style: t.textTheme.titleLarge),
-          const SizedBox(height: 8),
-          Text(detail, textAlign: TextAlign.center,
-            style: t.textTheme.bodyMedium?.copyWith(
-              color: s.onSurfaceVariant)),
-          const SizedBox(height: 14),
-          Chip(avatar: const Icon(Icons.cable_rounded, size: 18),
-              label: const Text('等待 HDMI 扩展屏')),
-        ]),
+          if (visible.isEmpty)
+            Expanded(child: _emptyWorkspace(query))
+          else
+            Expanded(
+              child: DeviceCardGrid(
+                ids: [for (final entry in visible) entry.monitor.id],
+                favoritesOnly: _favoritesOnly,
+                compact: !_grid,
+                cardBuilder: (id) {
+                  final entry = byId[id];
+                  if (entry == null) return null;
+                  final paused = widget.displays.pausedIds.contains(id);
+                  return _DeviceCard(
+                    title: entry.title,
+                    detail: '${entry.monitor.width} × ${entry.monitor.height}',
+                    status: paused
+                        ? '画面已暂停'
+                        : widget.displays.issueFor(id) != null
+                        ? '画面异常'
+                        : '扩展桌面',
+                    image: paused || widget.displays.isPreview
+                        ? null
+                        : widget.displays.frameFor(id),
+                    alternate: entry.alternate,
+                    favorite: _favorites.contains(id),
+                    compact: !_grid,
+                    onOpen: () => _open(entry.monitor, entry.title),
+                    onFavorite: () => _toggleFavorite(id),
+                  );
+                },
+              ),
+            ),
+        ],
       ),
     );
   }
+
+  Widget _emptyWorkspace(String query) {
+    if (widget.displays.startupError case final error?) {
+      return EmptyState(icon: Icons.error_outline_rounded, label: error);
+    }
+    if (query.isNotEmpty) {
+      return const EmptyState(
+        icon: Icons.search_off_rounded,
+        label: '找不到匹配的显示器',
+      );
+    }
+    return _favoritesOnly
+        ? const EmptyState(icon: Icons.star_outline_rounded, label: '暂无收藏')
+        : const EmptyState(icon: Icons.desktop_windows_outlined, label: '无显示器');
+  }
 }
 
-class _NoticeBar extends StatelessWidget {
-  const _NoticeBar({required this.icon, required this.text,
-      required this.background, required this.foreground});
-  final IconData icon;
-  final String text;
-  final Color background;
-  final Color foreground;
+class _SidebarRailMarks extends CustomPainter {
+  const _SidebarRailMarks(this.outline);
+
+  final Color outline;
 
   @override
-  Widget build(BuildContext context) => Container(
-    width: double.infinity,
-    padding: const EdgeInsets.symmetric(horizontal: 19, vertical: 17),
-    decoration: BoxDecoration(color: background,
-        borderRadius: BorderRadius.circular(20)),
-    child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      Icon(icon, color: foreground, size: 21),
-      const SizedBox(width: 12),
-      Expanded(child: Text(text,
-        style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-            color: foreground))),
-    ]),
-  );
+  void paint(Canvas canvas, Size size) {
+    const start = 12.0;
+    final end = size.width - 46;
+    if (end <= start) return;
+    final center = size.height / 2;
+    final ink = Paint()..color = outline.withValues(alpha: .16);
+    canvas.drawLine(Offset(start, center), Offset(end, center), ink);
+    for (var x = start + 12; x < end; x += 14) {
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(
+          Rect.fromCenter(center: Offset(x, center), width: 1.5, height: 5),
+          const Radius.circular(1),
+        ),
+        ink,
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(_SidebarRailMarks oldDelegate) =>
+      oldDelegate.outline != outline;
 }
 
-class _SettingsCard extends StatelessWidget {
-  const _SettingsCard({required this.icon,
-      required this.title, required this.description, required this.child});
-  final IconData icon;
+class _DeviceCard extends StatelessWidget {
+  const _DeviceCard({
+    required this.title,
+    required this.detail,
+    required this.status,
+    required this.image,
+    required this.alternate,
+    required this.favorite,
+    required this.compact,
+    required this.onOpen,
+    required this.onFavorite,
+  });
+
   final String title;
-  final String description;
-  final Widget child;
+  final String detail;
+  final String status;
+  final ui.Image? image;
+  final bool alternate;
+  final bool favorite;
+  final bool compact;
+  final VoidCallback onOpen;
+  final VoidCallback onFavorite;
 
   @override
   Widget build(BuildContext context) {
-    final t = Theme.of(context);
-    final s = t.colorScheme;
-    return Card(
-      margin: EdgeInsets.zero,
-      child: Padding(
-        padding: const EdgeInsets.all(22),
-        child: LayoutBuilder(builder: (context, bounds) {
-          final details = Row(children: [
-            Container(width: 48, height: 48,
-              decoration: BoxDecoration(
-                color: s.surfaceContainerHigh,
-                borderRadius: BorderRadius.circular(17),
-              ),
-              child: Icon(icon, color: s.primary),
+    final theme = Theme.of(context);
+    final color = theme.colorScheme;
+    final favoriteLabel = favorite ? '取消收藏$title' : '收藏$title';
+    final favoriteButton = Tooltip(
+      message: favoriteLabel,
+      excludeFromSemantics: true,
+      child: Semantics(
+        selected: favorite,
+        child: Transform.scale(
+          scale: .72,
+          transformHitTests: false,
+          child: GlassButton(
+            label: favoriteLabel,
+            icon: Icon(
+              favorite ? Icons.star_rounded : Icons.star_outline_rounded,
             ),
-            const SizedBox(width: 15),
-            Expanded(child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(title, style: t.textTheme.titleMedium),
-                const SizedBox(height: 3),
-                Text(description, style: t.textTheme.bodySmall?.copyWith(
-                    color: s.onSurfaceVariant)),
-              ],
-            )),
-          ]);
-          if (bounds.maxWidth < 630) {
-            return Column(crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [details, const SizedBox(height: 16), child]);
-          }
-          return Row(children: [Expanded(child: details),
-            const SizedBox(width: 16), Flexible(child: child)]);
-        }),
+            onTap: onFavorite,
+            iconColor: favorite ? const Color(0xFFFFE29B) : Colors.white,
+            iconSize: 27,
+            width: 44,
+            height: 44,
+            quality: GlassQuality.standard,
+            settings: const LiquidGlassSettings(
+              glassColor: Color(0x33829191),
+              blur: 5,
+              thickness: 15,
+              lightIntensity: .65,
+              ambientStrength: .25,
+            ),
+          ),
+        ),
+      ),
+    );
+    final artwork = image == null
+        ? ScreenArtwork(alternate: alternate)
+        : RawImage(
+            image: image,
+            fit: BoxFit.cover,
+            filterQuality: FilterQuality.low,
+          );
+    final labels = Column(
+      mainAxisAlignment: MainAxisAlignment.center,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(
+          title,
+          style: theme.textTheme.titleMedium?.copyWith(color: Colors.white),
+        ),
+        const SizedBox(height: 2),
+        Text(
+          detail,
+          style: theme.textTheme.bodySmall?.copyWith(
+            color: const Color(0xFFE1EAE6),
+          ),
+        ),
+      ],
+    );
+    return Material(
+      color: color.surfaceContainerLow,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(20),
+        side: BorderSide(color: color.outlineVariant.withValues(alpha: .65)),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          artwork,
+          const DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: [
+                  Color(0x380F1513),
+                  Color(0x000F1513),
+                  Color(0xCC0F1513),
+                ],
+                stops: [0, .38, 1],
+              ),
+            ),
+          ),
+          if (!compact)
+            Positioned(
+              left: 12,
+              top: 12,
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  color: const Color(0xDCEFF4F0),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 9,
+                    vertical: 5,
+                  ),
+                  child: Text(
+                    status,
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      color: const Color(0xFF24352F),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          Positioned(left: 16, right: 66, bottom: 12, child: labels),
+          Material(
+            type: MaterialType.transparency,
+            child: Semantics(
+              label: '打开$title',
+              button: true,
+              child: InkWell(onTap: onOpen),
+            ),
+          ),
+          Positioned(right: 8, top: compact ? 22 : 8, child: favoriteButton),
+        ],
       ),
     );
   }
