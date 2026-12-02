@@ -1,3 +1,15 @@
+# v0.5.2 — Windows 黑屏安全预览修复（未实机验收）
+
+本分支基于新 UI PR #1 和此前的窗口测试修复。在 Windows 上默认只展示 **Material 3 UI 与真实显示器列表**，不会自动启动实时屏幕截图。确认界面稳定后，点击 **启动实时画面** 才开始捕获；可用 **暂停实时画面** 随时停止。暂时移除了第三方 GPU 玻璃着色器，改为原生 Material 3 按钮；独立窗口已加入帧传输超时、大小校验与安全释放。
+
+Windows PowerShell 5.1 构建：`\\.\\build-and-run-m3.cmd`（运行的是 Flutter M3，不是 Rust 旧版）。
+
+黑屏且无法关闭时，先按 `Ctrl+Alt+Delete` 进入任务管理器，结束 `DualScreenStudio_M3.exe`；或在 PowerShell 执行 `taskkill /F /IM DualScreenStudio_M3.exe`。不需要修改显卡驱动或注册表。
+
+**当前状态**：源代码安全修复，尚未完成 Windows Flutter/MSVC 构建、长时间测试和物理 HDMI 双屏验证；不能保证彻底消除黑屏。
+
+---
+
 > GitHub 源码仓库：Flutter M3 v0.5.1（包含前次 6 项 analyzer hotfix）。
 
 # Dual Screen Studio M3 — Flutter 修复/升级包 v0.5.1
@@ -32,7 +44,7 @@ Flutter 发行物是**整个目录**：exe、`flutter_windows.dll`、`data` 等�
 - 大圆角预览卡片、Material 3 `ColorScheme`、深浅主题、`NavigationRail`、`SegmentedButton`。
 - 所有 15 种标准文字样式均加粗，中文默认尝试 `Microsoft YaHei UI`，标题 800–900，普通文本 700。字体轮廓以本机可用字体为准，未嵌入需要许可的 Google Sans。
 - 支持 Windows 枚举显示器（`EnumDisplayMonitors`），GDI 实时捕获与缩略图查看（2–15 FPS）、点击/右键/滚轮/拖拽（松开后回放）、负坐标和不同屏幕尺寸。
-- **默认安全模式**：主控制台所在屏幕的预览暂停，避免自身窗口递归（即你截图的套娃）。外接扩展屏的画面仍可以正常预览、控制。高级设置可以关闭强化保护，但有重新递归的风险。
+- **默认安全 UI 模式（v0.5.2）**：只显示已连接设备，不自动截图；点击“启动实时画面”后才捕获扩展屏，主控制台所在屏幕依然暂停预览以避免套娃。
 - 自动刷新显示器列表；捕获缓冲仅在显示器移除/尺寸变化/暂停时重建，减少不必要的闪屏。连续输入操作排队执行，避免鼠标回位相互干扰。
 - 未识别到扩展屏时显示连接提示，不会模拟第二台屏幕。请在 Windows 自行按 `Win + P` 选择“扩展”。
 
