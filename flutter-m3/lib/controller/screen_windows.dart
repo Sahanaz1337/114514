@@ -61,7 +61,7 @@ class ScreenWindows {
     final monitor = displays.monitors
         .where((entry) => entry.id == id && !entry.primary)
         .firstOrNull;
-    final paused = displays.pausedIds.contains(id);
+    final paused = !displays.liveCaptureEnabled || displays.pausedIds.contains(id);
     if (call.method == 'screenState') {
       final frame =
           paused || monitor == null ? null : displays.captureFrameFor(id);
