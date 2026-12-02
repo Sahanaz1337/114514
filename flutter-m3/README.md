@@ -1,3 +1,25 @@
+# v0.5.3 — 卡顿修复（原 PR #1 Material 3 布局完全保留）
+
+这次不再单纯增加 FPS。主要瓶颈是 Flutter 主 isolate 中的同步 Win32 窗口扫描，以及每次 GDI 抓帧引起整页 M3/玻璃卡片重建。本修复保留原 8 个 UI 文件、玻璃按钮、字体、间距和窗口控件的 Git 字节内容。
+
+- **窗口路由放到独立 Dart isolate**：`window_routing_service.dart` 封装所有周期性 `EnumWindows`、`GetWindowTextLengthW` 等跨进程调用。MobaXterm 无响应时不再在 Flutter 主线程执行该扫描；主屏约束和新窗口进入 HDMI 的原规则保留。
+- **独立控制窗口与首页缩略图分开更新**：原始像素帧继续供独立窗口按最多 8fps 获取；首页卡片只在约 300ms 间隔时解码与通知页面，减少整页 Material 3 布局和玻璃重绘。
+- **减少 GDI 内存拷贝**：从 DIB 视图直接生成 `TransferableTypedData`，避免同一 BGRA 画面先复制到 Dart 堆一次，随后又复制到跨 isolate 缓冲区。原 `capture()` API 默认仍会复制，以维持现有调用者兼容。
+- **原有保护不变**：默认安全模式不开启实时画面；Ctrl+Shift+L 启停实时捕获，Ctrl+Shift+R 启停窗口路由；仍不安装驱动、修改显示设置或注入其他进程。
+- **新增纯逻辑测试**：isolate 显示器消息（含负坐标）、安全关闭和缩略图节流。没有跨线程操作 Flutter widgets。
+
+**需要明确：** 这是针对代码热点的修复，不等于已经实测修好。GDI 8fps 的实时扩展屏预览依旧不可能拥有原生 60Hz 桌面的流畅度；如果主界面无捕获时仍持续卡顿，原液态玻璃 GPU 着色器/驱动也是潜在原因，未擅自改掉效果。Windows Flutter analyze/test、Windows Release 和双屏长期测试仍待实机验收。
+
+从已克隆仓库构建（PowerShell 5.1）：
+
+```powershell
+cd "$env:USERPROFILE\Downloads\114514-M3-SAFE"
+git pull --ff-only origin fix/m3-blackscreen-safe-ui-20261202
+.\build-and-run-m3.cmd
+```
+
+---
+
 # 2026-12-02：MobaXterm 自动路由与严重卡顿修复（原 M3 布局不变）
 
 当前版本已针对 **MobaXterm 打开后没有进入扩展屏** 和 Flutter 控制台卡顿做源代码修复：
