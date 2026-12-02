@@ -36,7 +36,8 @@ class DisplayController extends DisplayModel {
   bool _forceSafePreview = true;
   bool _affinityAccepted = false;
   String? _startupError;
-  int _fps = 4;
+  // The previous 4 FPS default was visibly laggy; safe capture stays opt-in.
+  int _fps = 8;
   PreviewLayout _layout = PreviewLayout.overview;
   // Windows exposes one shared cursor. Queue gestures so a second click cannot
   // interleave with a previous delayed cursor restoration / drag replay.
