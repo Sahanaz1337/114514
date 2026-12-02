@@ -208,6 +208,14 @@ class _MonitorSurfaceState extends State<MonitorSurface> {
                 : SystemMouseCursors.basic,
             onEnter: (event) => _trackVirtualCursor(event.localPosition),
             onHover: (event) => _trackVirtualCursor(event.localPosition),
+            onExit: (_) {
+              // If the pointer leaves the preview mid-drag, release the
+              // target immediately instead of waiting for the watchdog.
+              if (_streaming && _pointerId != null) {
+                widget.onCancel?.call();
+                _clearDrag();
+              }
+            },
             child: Listener(
               behavior: HitTestBehavior.opaque,
               onPointerDown: _pointerDown,
