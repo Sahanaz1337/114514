@@ -421,6 +421,43 @@ class DisplayController extends DisplayModel {
   }
 
   @override
+  Future<void> press(DesktopPoint point, int buttons) {
+    final worker = _inputWorker;
+    if (worker == null) {
+      return Future<void>.error(StateError('输入线程尚未启动'));
+    }
+    return _queueInput(() => worker.begin(point, buttons));
+  }
+
+  @override
+  Future<void> drag(DesktopPoint point) {
+    final worker = _inputWorker;
+    if (worker == null) {
+      return Future<void>.error(StateError('输入线程尚未启动'));
+    }
+    return _queueInput(() => worker.move(point));
+  }
+
+  @override
+  Future<void> release(DesktopPoint point) {
+    final worker = _inputWorker;
+    if (worker == null) {
+      return Future<void>.error(StateError('输入线程尚未启动'));
+    }
+    return _queueInput(() => worker.end(point));
+  }
+
+  @override
+  Future<void> cancelGesture() {
+    final worker = _inputWorker;
+    if (worker == null) return Future<void>.value();
+    return _queueInput(worker.cancel);
+  }
+
+  @override
+  void keepGestureAlive() => _inputWorker?.keepAlive();
+
+  @override
   Future<void> action(List<DesktopPoint> points, int buttons) {
     if (points.isEmpty) return Future<void>.value();
     final worker = _inputWorker;
