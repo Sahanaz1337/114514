@@ -76,6 +76,29 @@ $backup = $PublishRoot + '.__backup_' + $PID
 if (Test-Path $staging) { Remove-Item -Recurse -Force $staging }
 New-Item -ItemType Directory -Force -Path $staging | Out-Null
 Copy-Item -Path (Join-Path $built '*') -Destination $staging -Recurse -Force
+# Optional Rust DXGI backend. Failure must NOT prevent the Windows/GDI
+# compatible Flutter application from being published. Cargo is only needed
+# for the GPU-accelerated capture mode, not for Flutter itself.
+$nativeManifest = Join-Path $root 'native\dual_screen_dxgi\Cargo.toml'
+if ((Test-Path $nativeManifest) -and
+    (Get-Command cargo -ErrorAction SilentlyContinue)) {
+    Write-Host '[M3] Building optional Rust DXGI backend...' -ForegroundColor Cyan
+    & cargo build --manifest-path $nativeManifest --release --target x86_64-pc-windows-msvc
+    if ($LASTEXITCODE -eq 0) {
+        $nativeDll = Join-Path $root 'native\dual_screen_dxgi\target\x86_64-pc-windows-msvc\release\dual_screen_dxgi.dll'
+        if (Test-Path $nativeDll) {
+            Copy-Item -Path $nativeDll -Destination $staging -Force
+            Write-Host '[PASS] RUST_DXGI_DLL_INCLUDED' -ForegroundColor Green
+        } else {
+            Write-Warning 'Cargo reported success but DXGI DLL was not found: GDI fallback.'
+        }
+    } else {
+        Write-Warning 'Rust DXGI build failed: compatible GDI capture remains available.'
+    }
+} else {
+    Write-Host '[NOTE] Cargo not installed: GDI fallback only.' -ForegroundColor Yellow
+}
+
 foreach ($required in @('DualScreenStudio_M3.exe','flutter_windows.dll','data')) {
     if (-not (Test-Path (Join-Path $staging $required))) {
         throw ('Flutter output was incomplete, missing: ' + $required)
