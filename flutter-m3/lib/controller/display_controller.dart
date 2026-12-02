@@ -7,6 +7,7 @@ import '../core/monitor.dart';
 import '../native/capture_worker.dart';
 import '../native/win32_api.dart';
 import '../native/window_routing_service.dart';
+import '../native/windows_input_worker.dart';
 import 'display_model.dart';
 
 export 'display_model.dart' show PreviewLayout;
@@ -14,6 +15,7 @@ export 'display_model.dart' show PreviewLayout;
 class DisplayController extends DisplayModel {
   Win32Api? _win;
   CaptureWorker? _worker;
+  WindowsInputWorker? _inputWorker;
   WindowRoutingService? _windowRouterService;
   bool _windowRoutingEnabled = true;
   StreamSubscription<CaptureEvent>? _events;
@@ -112,6 +114,20 @@ class DisplayController extends DisplayModel {
         _windowRouterService = null;
         _windowRoutingEnabled = false;
         debugPrint('Windows window routing unavailable: $e');
+      }
+      // Remote gestures do not belong on the Flutter UI isolate.
+      try {
+        final input = WindowsInputWorker();
+        _inputWorker = input;
+        await input.start();
+        if (_closed) {
+          input.dispose();
+          return;
+        }
+      } catch (e) {
+        _inputWorker?.dispose();
+        _inputWorker = null;
+        debugPrint('Windows input worker unavailable: $e');
       }
       _worker = CaptureWorker();
       await _worker!.start();
@@ -407,20 +423,20 @@ class DisplayController extends DisplayModel {
   @override
   Future<void> action(List<DesktopPoint> points, int buttons) {
     if (points.isEmpty) return Future<void>.value();
-    final api = _win;
-    if (api == null) {
-      return Future<void>.error(StateError('Windows 输入层还未就绪'));
+    final worker = _inputWorker;
+    if (worker == null) {
+      return Future<void>.error(StateError('Windows 输入线程还未就绪'));
     }
-    return _queueInput(() => api.clickOrDrag(points, buttons));
+    return _queueInput(() => worker.gesture(points, buttons));
   }
 
   @override
   Future<void> scrollAt(DesktopPoint point, double deltaY) {
-    final api = _win;
-    if (api == null) {
-      return Future<void>.error(StateError('Windows 输入层还未就绪'));
+    final worker = _inputWorker;
+    if (worker == null) {
+      return Future<void>.error(StateError('Windows 输入线程还未就绪'));
     }
-    return _queueInput(() => api.wheelAt(point, deltaY));
+    return _queueInput(() => worker.wheel(point, deltaY));
   }
 
   @override
@@ -430,6 +446,8 @@ class DisplayController extends DisplayModel {
     _windowRouterService?.dispose();
     _windowRouterService = null;
     _events?.cancel();
+    _inputWorker?.dispose();
+    _inputWorker = null;
     _worker?.dispose();
     // Re-enable ordinary capture when closing the app.
     final api = _win;
