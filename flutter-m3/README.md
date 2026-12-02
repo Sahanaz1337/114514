@@ -1,3 +1,26 @@
+# 2026-12-02：MobaXterm 自动路由与严重卡顿修复（原 M3 布局不变）
+
+当前版本已针对 **MobaXterm 打开后没有进入扩展屏** 和 Flutter 控制台卡顿做源代码修复：
+
+- **已存在的应用重新激活**：旧版把控制台启动前的所有窗口列为永久排除。现在在用户重新激活 MobaXterm 等单实例窗口时，也会尝试将其送到第一个 Windows 扩展显示器；不主动移动从未重新激活的旧窗口。
+- **异步移动**：旧版对最大化的外部程序使用同步 `ShowWindow` / `SetWindowPos`，若目标软件无响应，可能拖住 Flutter UI。现在使用 `ShowWindowAsync` 与 `SWP_ASYNCWINDOWPOS`，并延迟恢复最大化状态；该过程仍可能被目标软件拒绝。
+- **减少窗口扫描**：1200ms/轮（此前 650ms），每轮最多移动一个新的外部窗口；失败最多尝试三次。对自身窗口位置纠正加了退避，避免最大化窗口被不停恢复/重放。
+- **截图背压**：GDI worker 每个显示器最多保留一张待解码帧，Flutter 完成解码/丢帧后才 ACK 下一帧，防止排队堆积大量 BGRA 像素。
+- **快捷键安全停止（不加可见按钮）**：主窗口获焦后 `Ctrl+Shift+R` 暂停/重新开启自动窗口路由，`Ctrl+Shift+L` 暂停/开启实时捕获。卡死无法切换时，请先任务管理器结束 `DualScreenStudio_M3.exe`。
+- **手动诊断**：关闭控制台后，选中 MobaXterm，按 `Win+Shift+←` 或 `Win+Shift+→` 可使用 Windows 原生功能移动活动窗口。若原生操作失败，也应检查 MobaXterm 的窗口权限、最大化状态或 HDMI 扩展设置。
+
+**交付边界**：继续保持 PR #1 的 M3 界面文件原样（8 个 Git blob 一致），不安装驱动、不修改 Windows 显示配置；源码已提交，但 Windows Flutter `analyze/test`、Release 构建、MobaXterm 实机和长时间压力测试均未完成，不能承诺已经彻底解决卡顿。
+
+在已有克隆中使用 Windows PowerShell 5.1：
+```powershell
+taskkill /F /IM DualScreenStudio_M3.exe
+cd "$env:USERPROFILE\Downloads\114514-M3-SAFE"
+git pull --ff-only origin fix/m3-blackscreen-safe-ui-20261202
+.\build-and-run-m3.cmd
+```
+
+---
+
 # 2026-12-02 兼容窗口路由（保持原 M3 布局）
 
 当软件运行时，新打开的普通应用会自动移动到第一个扩展屏（如果存在）。控制台的主窗口及独立预览窗都固定在主屏。原来的 M3 侧栏、收藏、卡片、搜索和玻璃效果不动。
