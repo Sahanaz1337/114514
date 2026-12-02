@@ -111,6 +111,9 @@ void _captureWorkerEntry(SendPort toMain) {
   final awaitingAck = <String>{};
   final lastCaptureMs = <String, int>{};
   final interactiveUntilMs = <String, int>{};
+  final observedCaptureMs = <String, int>{};
+  final sentFrames = <String, int>{};
+  final suppressedByAck = <String, int>{};
   final changes = FrameChangeFilter();
   var displays = <MonitorInfo>[];
   var pausedIds = <String>{};
@@ -146,6 +149,48 @@ void _captureWorkerEntry(SendPort toMain) {
     }
   }
 
+  void flushPerformance() {
+    try {
+      final root = Platform.environment['LOCALAPPDATA'];
+      if (root == null || root.isEmpty) return;
+      final file = File('$root\\DualScreenStudio\\capture-performance.log');
+      file.parent.createSync(recursive: true);
+      final now = DateTime.now();
+      final rows = <String>[];
+      for (final m in displays) {
+        final count = sentFrames[m.id] ?? 0;
+        final drops = suppressedByAck[m.id] ?? 0;
+        final ms = observedCaptureMs[m.id] ?? 0;
+        final backend = sessions[m.id] is DxgiCaptureSession ? 'DXGI' : 'GDI';
+        final resolution = sessions[m.id];
+        final size = resolution == null
+            ? 'no-session'
+            : '${resolution.width}x${resolution.height}';
+        final fps = (count / 10).toStringAsFixed(1);
+        final avgMs = count == 0 ? '0.0' : (ms / count).toStringAsFixed(1);
+        rows.add('${now.toIso8601String()} | ${m.id} | $backend | '
+            '$size | sent_fps=$fps | capture_avg_ms=$avgMs | '
+            'ack_blocked=$drops | '
+            'active=${now.millisecondsSinceEpoch < (interactiveUntilMs[m.id] ?? 0)}');
+      }
+      if (rows.isNotEmpty) {
+        file.writeAsStringSync(
+          '${rows.join(String.fromCharCode(10))}${String.fromCharCode(10)}',
+          mode: FileMode.append,
+        );
+      }
+    } catch (_) {
+      // Diagnostics are strictly best effort and do not touch Flutter UI.
+    } finally {
+      observedCaptureMs.clear();
+      sentFrames.clear();
+      suppressedByAck.clear();
+    }
+  }
+  final performanceTimer = Timer.periodic(
+    const Duration(seconds: 10), (_) => flushPerformance(),
+  );
+
   CaptureSource openSession(MonitorInfo monitor) {
     if (highQuality) {
       final now = DateTime.now().millisecondsSinceEpoch;
@@ -169,7 +214,11 @@ void _captureWorkerEntry(SendPort toMain) {
 
   void frameTick() {
     for (final m in displays) {
-      if (pausedIds.contains(m.id) || awaitingAck.contains(m.id)) {
+      if (pausedIds.contains(m.id)) {
+        continue;
+      }
+      if (awaitingAck.contains(m.id)) {
+        suppressedByAck[m.id] = (suppressedByAck[m.id] ?? 0) + 1;
         continue;
       }
       try {
@@ -191,7 +240,9 @@ void _captureWorkerEntry(SendPort toMain) {
         lastCaptureMs[m.id] = now;
         // TransferableTypedData copies immediately. Reading directly from
         // the live DIB avoids a redundant 1-2 MiB heap allocation per frame.
+        final measured = Stopwatch()..start();
         final bgra = session.capture(copyPixels: false);
+        measured.stop();
         if (bgra == null) {
           continue; // DXGI: no changed desktop image.
         }
@@ -204,6 +255,9 @@ void _captureWorkerEntry(SendPort toMain) {
         )) {
           continue;
         }
+        observedCaptureMs[m.id] =
+            (observedCaptureMs[m.id] ?? 0) + measured.elapsedMilliseconds;
+        sentFrames[m.id] = (sentFrames[m.id] ?? 0) + 1;
         awaitingAck.add(m.id);
         toMain.send([
           'frame', m.id, session.width, session.height,
@@ -233,6 +287,7 @@ void _captureWorkerEntry(SendPort toMain) {
     if (message is! List || message.isEmpty) return;
     if (message[0] == 'stop') {
       ticker?.cancel();
+      performanceTimer.cancel();
       disposeSessions();
       awaitingAck.clear();
       changes.clear();
