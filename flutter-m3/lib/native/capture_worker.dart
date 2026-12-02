@@ -166,7 +166,7 @@ void _captureWorkerEntry(SendPort toMain) {
         }
         awaitingAck.remove(m.id);
         changes.forget(m.id);
-        if (session is DxgiCaptureSession) {
+        if (sessions[m.id] is DxgiCaptureSession) {
           // AccessLost / D3D device failures should fall back to compatible
           // GDI for a while instead of continually restarting the GPU.
           dxgiRetryAfter[m.id] =
