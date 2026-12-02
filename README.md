@@ -2,7 +2,7 @@
 
 本分支基于新 UI PR #1 和此前的窗口测试修复。在 Windows 上默认只展示 **Material 3 UI 与真实显示器列表**，不会自动启动实时屏幕截图。确认界面稳定后，点击 **启动实时画面** 才开始捕获；可用 **暂停实时画面** 随时停止。暂时移除了第三方 GPU 玻璃着色器，改为原生 Material 3 按钮；独立窗口已加入帧传输超时、大小校验与安全释放。
 
-Windows PowerShell 5.1 构建：`\\.\\build-and-run-m3.cmd`（运行的是 Flutter M3，不是 Rust 旧版）。
+Windows PowerShell 5.1 构建：`.\build-and-run-m3.cmd`（运行的是 Flutter M3，不是 Rust 旧版）。
 
 黑屏且无法关闭时，先按 `Ctrl+Alt+Delete` 进入任务管理器，结束 `DualScreenStudio_M3.exe`；或在 PowerShell 执行 `taskkill /F /IM DualScreenStudio_M3.exe`。不需要修改显卡驱动或注册表。
 
