@@ -1,3 +1,32 @@
+# v0.6.1 — 卡顿、虚拟鼠标拖拽及旧程序误迁移修复
+
+## 真实行为
+
+- **窗口迁移只在“进程第一次被观察到”时进行**。启动控制台后，已经打开、并且可见的普通软件可迁移到扩展屏一次；之后真正新启动的软件也迁移一次。同一个旧进程从托盘、任务栏重新呼出，甚至重建一个新 HWND，**不应被误认为重新启动**。用户手动移回主屏后也不反复抢位置。隐藏/最小化的旧进程在控制台启动前也通过 `K32EnumProcesses` 记录身份；未提前显示的旧程序不会在恢复时突然被迁移。无法对具有特殊权限、独占模式、不同 Windows 会话或自行抢回位置的程序保证成功。
+- **默认虚拟鼠标消息模式**。主屏的扩展屏操作预览使用 `WindowFromPoint`、`ScreenToClient` 和 `PostMessageW` 将左/右/中键 Down/Move/Up 和滚轮发送到目标程序；拖拽期间不再使用 `SetCursorPos` 将 Windows 唯一的物理光标跳到 HDMI，因而 Flutter 预览仍有机会持续收到 PointerMove 和 PointerUp。离开预览、关闭窗口、Esc、失联等情况会释放状态。
+- **兼容模式切换（不加按钮、不改 M3 布局）**：在主控制台按 `Ctrl+Shift+M` 可在两种模式间切换。默认虚拟消息模式更稳定，但某些游戏、Raw Input、管理员权限程序、需要真实前台鼠标位置的程序可能不响应 `PostMessageW`；这时可切到原来的共享物理指针 `SendInput` 兼容模式，后者仍可能让主屏拖拽中断。这并不是第二个 Windows HID 或硬件指针。
+- **减少冗余画面捕获与解码**：仅使用首页卡片时截图线程约 3 FPS；打开独立操作预览后，GDI 最多 10 FPS、可用的 Rust DXGI 使用配置的 FPS。主界面暂停该屏幕重复缩略图 GPU 解码，关闭独立窗口后恢复。保留原有 GDI/可选 Rust DXGI 质量档、ACK 背压及异常回退逻辑。
+- **新增实测性能日志**：`%LOCALAPPDATA%\DualScreenStudio\capture-performance.log` 每约 10 秒记录后台有效帧率（sent_fps）、平均截图耗时（capture_avg_ms）、阻塞次数（ack_blocked）、使用 DXGI 或 GDI。原有 `capture-backend.log` 记录每个屏幕启用的后端及分辨率。日志不会包含实际屏幕图像。
+- **原 UI 保留**：原 PR #1 的首页侧栏、玻璃卡片、主题、字体、窗口控制按钮源码不变；只修改内部服务和已经存在的 MonitorSurface 输入行为。
+
+## 更新与验证（Windows PowerShell 5.1）
+
+```powershell
+$ErrorActionPreference='Stop'
+Get-Process DualScreenStudio_M3 -ErrorAction SilentlyContinue | Stop-Process -Force
+cd "$env:USERPROFILE\Downloads\114514-M3-SAFE"
+git pull --ff-only origin fix/m3-blackscreen-safe-ui-20261202
+if($LASTEXITCODE -ne 0){throw 'UPDATE_FAILED'}
+.\build-and-run-m3.cmd
+if($LASTEXITCODE -ne 0){throw 'BUILD_FAILED'}
+```
+
+默认虚拟输入和背景解码优化应在重构后生效；打开扩展屏操作窗口后试一试 **按住鼠标左键、在同一个主屏预览内拖动并松开**。针对不同软件的虚拟消息兼容性需实机验证。
+
+**状态：** 源码和测试用例已写入；没有 Windows Flutter/MSVC、Rust cargo GPU 后端编译、真实双屏和 MobaXterm 长时间稳定测试回执。不得宣称已经完全不卡或可运行 60 FPS。M3 主页面的 shader GPU 卡顿风险仍可能存在。
+
+---
+
 # Dual Screen Studio M3 v0.6.0 — 三项用户问题修复（2026-12-02）
 
 **不修改原 PR #1 的 M3 主页面布局、字体、侧栏、玻璃按钮或窗口按钮位置。** 所有改动集中于用户态窗口路由、扩展屏预览鼠标事件、画面捕获及其原有预览组件。
