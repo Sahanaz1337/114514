@@ -34,9 +34,19 @@ class _ScreenWindowState extends State<ScreenWindow> {
   bool _preview = false;
   String? _issue;
 
+  bool _onEmergencyRelease(KeyEvent event) {
+    if (event is KeyDownEvent &&
+        event.logicalKey == LogicalKeyboardKey.escape) {
+      unawaited(_send('screenCancel', {}));
+      return true;
+    }
+    return false;
+  }
+
   @override
   void initState() {
     super.initState();
+    HardwareKeyboard.instance.addHandler(_onEmergencyRelease);
     _refresh();
     // Render fresh native/GDI frames at up to ~12.5 Hz. _polling prevents
     // overlapping IPC and the 3-second timeout still applies.
@@ -155,6 +165,7 @@ class _ScreenWindowState extends State<ScreenWindow> {
 
   @override
   void dispose() {
+    HardwareKeyboard.instance.removeHandler(_onEmergencyRelease);
     _poll?.cancel();
     // Release the global Windows button if the user closes the child mid-drag.
     unawaited(_send('screenCancel', {}));
