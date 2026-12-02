@@ -1,3 +1,25 @@
+# QA：v0.6.0 三项用户故障修复（2026-12-02）
+
+| 故障/验收项目 | 当前状态 | 证据与未解决边界 |
+|---|---|---|
+| 控制台启动前已打开的普通程序迁移扩展屏 | SOURCE UPDATED / TEST ADDED | 移除 baseline 排除，后台队列每轮搬迁最多 3 窗口；模拟旧窗口启动迁移和队列排空 |
+| 新打开的软件继续自动迁移 | SOURCE UPDATED / TEST ADDED | WindowRouter 仍对新 HWND 路由，避免抢系统菜单、任务栏与自有窗口 |
+| 左键真实 DOWN/MOVE/UP | SOURCE UPDATED / TEST ADDED | MonitorSurface、screen_windows、DisplayController、WindowsInputWorker、Win32Api 连通 |
+| 松键安全性 | SOURCE UPDATED | PointerCancel、暂停捕获、关闭窗口、Esc、1.6 秒失联 watchdog、8 秒硬超时 |
+| 画面 GDI 960×600 模糊问题 | SOURCE UPDATED | GDI 清晰档最多 1600×900，平衡档 1280×720 |
+| Rust DXGI GPU 捕获 | SOURCE ADDED / BUILD NOT RUN | Rust windows-capture 2.0.1，D3D11 staging，1920×1080 输出上限，错误自动退回 GDI |
+| 清晰档与平衡档切换 | SOURCE UPDATED | Ctrl+Shift+Q，默认高质量，Ctrl+Shift+L/R 保留 |
+| Rust 构建打包 | SOURCE UPDATED / NOT EXECUTED | 若 cargo 可用则构建 DLL，输出 RUST_DXGI_DLL_INCLUDED；失败 GDI 回退 |
+| 运行时实际后端日志 | SOURCE UPDATED | %LOCALAPPDATA%\DualScreenStudio\capture-backend.log |
+| Material 3 原布局 | SOURCE CHECK PENDING | Dashboard、字体主题、侧栏、玻璃按钮与窗口标题栏未在本次改动 |
+| Flutter analyze / flutter test | NOT RUN | 当前没有 Flutter SDK，不能把静态检查当通过 |
+| cargo build（Windows MSVC） | NOT RUN | 当前没有 Windows Rust/MSVC 工具链 |
+| Windows Release 包、双 HDMI/1440p/4K 实机、MobaXterm、长按、30min 流畅度 | NOT VERIFIED | 必须用户 Windows 构建和操作验收 |
+
+**重要限制：** 用户态 Win32 有一个共享的系统指针；本程序虚拟箭头不是第二套原生 HID。若 Flutter 预览因为共享指针跨屏丢失 PointerUp，watchdog/取消保护会尽力释放按键。高质量帧送入 Flutter 仍存在 GPU→CPU staging 和 Dart 解码成本，不能凭源码宣称 60 FPS。
+
+---
+
 # QA：v0.5.4 独立虚拟指针与不卡顿链路（2026-12-02）
 
 | 检查 | 状态 | 具体证据/限制 |
