@@ -22,6 +22,7 @@ class DisplayController extends DisplayModel {
   Timer? _screenPoll;
   final Map<String, ui.Image> _frames = {};
   final Map<String, ScreenFrame> _captureFrames = {};
+  final Map<String, int> _childPreviewActiveUntil = {};
   int _frameRevision = 0;
   final Map<String, String> _errors = {};
   final Set<String> _decoding = {};
@@ -66,6 +67,16 @@ class DisplayController extends DisplayModel {
   @override
   ScreenFrame? captureFrameFor(String id) =>
       _liveCaptureEnabled ? _captureFrames[id] : null;
+
+  @override
+  void markInteractiveWindow(String monitorId, bool active) {
+    if (active) {
+      _childPreviewActiveUntil[monitorId] =
+          DateTime.now().millisecondsSinceEpoch + 2500;
+    } else {
+      _childPreviewActiveUntil.remove(monitorId);
+    }
+  }
   @override
   String? issueFor(String id) => _errors[id];
   @override
@@ -267,6 +278,12 @@ class DisplayController extends DisplayModel {
           data: data,
         );
         final now = DateTime.now().millisecondsSinceEpoch;
+        if (now < (_childPreviewActiveUntil[monitorId] ?? 0)) {
+          // A separate child already decodes this exact frame. Keep the
+          // dashboard's last thumbnail instead of decoding it twice.
+          _worker?.acknowledge(monitorId);
+          return;
+        }
         final previous = _lastThumbnailDecodeMs[monitorId];
         if (_decoding.contains(monitorId) ||
             !thumbnailDecodeDue(previous, now)) {
@@ -413,6 +430,7 @@ class DisplayController extends DisplayModel {
       _captureFrames.clear();
       _errors.clear();
       _lastThumbnailDecodeMs.clear();
+      _childPreviewActiveUntil.clear();
       for (final monitor in _monitors) {
         _frameEpoch[monitor.id] = (_frameEpoch[monitor.id] ?? 0) + 1;
       }
@@ -532,6 +550,7 @@ class DisplayController extends DisplayModel {
     _frames.clear();
     _captureFrames.clear();
     _lastThumbnailDecodeMs.clear();
+    _childPreviewActiveUntil.clear();
     super.dispose();
   }
 }
