@@ -373,6 +373,90 @@ class Win32Api {
     return (_leftDown, _leftUp);
   }
 
+  // Streaming remote gestures: send DOWN when the user presses and UP when
+  // released, rather than replaying a held drag after the user lets go.
+  // There is still only one real Windows cursor, shared by both monitors.
+  int _remoteButtons = 0;
+  DesktopPoint? _remoteOriginal;
+  DesktopPoint? _remoteLast;
+
+  void remoteBegin(DesktopPoint point, int buttons) {
+    remoteCancel();
+    if (_ownWindowBounds().any((bounds) => _isOnWindow(point, bounds))) {
+      throw StateError('Cannot press inside this controller window');
+    }
+    final original = cursorPosition();
+    if (setCursorPos(point.x, point.y) == 0) {
+      throw StateError('SetCursorPos failed: ${getLastError()}');
+    }
+    final (down, _) = _buttonFlags(buttons);
+    try {
+      _mouseEvent(down);
+      _remoteOriginal = original;
+      _remoteLast = point;
+      _remoteButtons = buttons;
+    } catch (_) {
+      if (original != null) {
+        setCursorPos(original.x, original.y);
+      }
+      rethrow;
+    }
+  }
+
+  void remoteMove(DesktopPoint point) {
+    if (_remoteButtons == 0) return;
+    if (setCursorPos(point.x, point.y) == 0) {
+      throw StateError('SetCursorPos failed: ${getLastError()}');
+    }
+    _remoteLast = point;
+  }
+
+  Future<void> remoteEnd(DesktopPoint point) async {
+    if (_remoteButtons == 0) return;
+    try {
+      remoteMove(point);
+    } finally {
+      final saved = _remoteOriginal;
+      final last = _remoteLast;
+      final (_, up) = _buttonFlags(_remoteButtons);
+      _remoteButtons = 0;
+      _remoteOriginal = null;
+      _remoteLast = null;
+      try {
+        _mouseEvent(up);
+      } finally {
+        if (saved != null && last != null) {
+          await _restoreCursor(saved, last);
+        }
+      }
+    }
+  }
+
+  // The watchdog and cancel/close paths must always send a button-up.
+  void remoteCancel() {
+    if (_remoteButtons == 0) return;
+    final saved = _remoteOriginal;
+    final last = _remoteLast;
+    final (_, up) = _buttonFlags(_remoteButtons);
+    _remoteButtons = 0;
+    _remoteOriginal = null;
+    _remoteLast = null;
+    try {
+      _mouseEvent(up);
+    } finally {
+      if (saved != null && last != null) {
+        final now = cursorPosition();
+        if (now != null &&
+            (now.x - last.x).abs() <= 3 &&
+            (now.y - last.y).abs() <= 3) {
+          setCursorPos(saved.x, saved.y);
+        }
+      }
+    }
+  }
+
+  bool get remoteButtonHeld => _remoteButtons != 0;
+
   /// Bound a long drag replay to at most 24 positions while preserving the
   /// first/last targets and spacing samples across the entire path.
   static List<DesktopPoint> sampleDragPath(
