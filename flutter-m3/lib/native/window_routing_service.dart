@@ -34,13 +34,19 @@ class WindowRoutingService {
   }
 
   Future<void> start(List<MonitorInfo> initialMonitors) async {
-    if (_disposed) throw StateError('Routing service already disposed');
-    if (_isolate != null) return;
+    if (_disposed) {
+      throw StateError('Routing service already disposed');
+    }
+    if (_isolate != null) {
+      return;
+    }
     final ready = Completer<SendPort>();
     final port = ReceivePort();
     _receive = port;
     _subscription = port.listen((dynamic message) {
-      if (message is! List || message.isEmpty) return;
+      if (message is! List || message.isEmpty) {
+        return;
+      }
       if (message[0] == 'ready' && message.length == 2 &&
           message[1] is SendPort && !ready.isCompleted) {
         ready.complete(message[1] as SendPort);
@@ -57,7 +63,9 @@ class WindowRoutingService {
       final commands = await ready.future.timeout(
         const Duration(seconds: 5),
       );
-      if (_disposed) return;
+      if (_disposed) {
+        return;
+      }
       _commands = commands;
       updateMonitors(initialMonitors);
     } catch (_) {
@@ -67,7 +75,9 @@ class WindowRoutingService {
   }
 
   void updateMonitors(List<MonitorInfo> monitors) {
-    if (_disposed) return;
+    if (_disposed) {
+      return;
+    }
     _commands?.send(['monitors', monitorSnapshot(monitors)]);
   }
 
@@ -77,7 +87,9 @@ class WindowRoutingService {
     _commands?.send(['stop']);
     _commands = null;
     final subscription = _subscription;
-    if (subscription != null) unawaited(subscription.cancel());
+    if (subscription != null) {
+      unawaited(subscription.cancel());
+    }
     _subscription = null;
     _receive?.close();
     _receive = null;
@@ -105,13 +117,17 @@ void _windowRouterIsolate(SendPort output) {
   }
   var started = false;
   port.listen((dynamic message) {
-    if (message is! List || message.isEmpty) return;
+    if (message is! List || message.isEmpty) {
+      return;
+    }
     if (message[0] == 'stop') {
       router.dispose();
       port.close();
       return;
     }
-    if (message[0] != 'monitors' || message.length != 2) return;
+    if (message[0] != 'monitors' || message.length != 2) {
+      return;
+    }
     try {
       final snapshots = message[1] as List<dynamic>;
       displays
