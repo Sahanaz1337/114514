@@ -178,8 +178,13 @@ void _inputWorkerEntry(SendPort output) {
   var virtualMode = true;
   bool anyHeld() => virtual.isHeld || win.remoteButtonHeld;
   void releaseAll() {
-    virtual.cancel();
-    win.remoteCancel();
+    try {
+      virtual.cancel();
+    } finally {
+      // A closed/privileged target may reject the posted UP. Still release
+      // any physical SendInput state held by the compatibility backend.
+      win.remoteCancel();
+    }
   }
 
   var lastHeartbeat = DateTime.now();
