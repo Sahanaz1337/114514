@@ -287,8 +287,11 @@ class Win32WindowRouteBackend implements WindowRouteBackend {
       final height = math.min(math.max(1, current.bottom - current.top), maxH);
       final x = destination.left + (destination.width - width) ~/ 2;
       final y = destination.top + (destination.height - height) ~/ 2;
-      // No activation, no Z-order changes, and asynchronous foreign placement.
-      const flags = 0x0004 | 0x0010 | 0x0200 | 0x4000;
+      // Never activate or change Z order. For maximized windows we must
+      // finish positioning before restoring maximization on the new monitor;
+      // an asynchronous SWP could maximize back on the original monitor.
+      const safeFlags = 0x0004 | 0x0010 | 0x0200;
+      final flags = maximized ? safeFlags : safeFlags | 0x4000;
       final moved = _setPos(window.handle, 0, x, y, width, height, flags) != 0;
       if (maximized) _showWindow(window.handle, 3); // SW_MAXIMIZE
       return moved;
