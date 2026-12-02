@@ -1,3 +1,17 @@
+# QA 补充：MobaXterm 自动路由与性能修复（2026-12-02）
+
+| 检查 | 状态 | 说明 |
+|---|---|---|
+| 既有单实例窗口重新获得焦点时被路由 | TEST ADDED | `test/window_router_test.dart` 新增 MobaXterm 模拟测试 |
+| 外部窗口定位异步 | SOURCE VERIFIED | 使用 `SWP_ASYNCWINDOWPOS` 和 `ShowWindowAsync`；移除同步 `ShowWindow` |
+| 最多一个外部搬迁/轮、失败三次终止 | SOURCE VERIFIED | 扫描间隔 1200ms；目标位置等待下一轮验证 |
+| 自身窗口移动退避 | SOURCE VERIFIED | 避免每次扫描重复恢复最大化 |
+| GDI worker 背压 | SOURCE VERIFIED | 发送前检查 awaitingAck，解码/丢帧后显式 ACK |
+| Ctrl+Shift+R 紧急暂停窗口路由 | SOURCE VERIFIED | 隐藏快捷键，没有移动/新增 UI 控件 |
+| PR #1 八项 UI 文件 | SOURCE MATCH | 未改动布局、玻璃按钮、侧栏与主题 |
+| Dart analyze / flutter test / Windows Release | NOT RUN | 需在用户 Windows + Flutter/MSVC 环境运行 |
+| MobaXterm 权限、HDMI、卡顿、长时压力 | NOT VERIFIED | 当前无用户设备日志，不得宣称已实测通过 |
+
 # QA 补充：窗口自动路由 + 主屏约束（2026-12-02）
 
 | 项目 | 状态 | 说明 |
