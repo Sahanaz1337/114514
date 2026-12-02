@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import '../core/monitor.dart';
 import '../native/capture_worker.dart';
 import '../native/win32_api.dart';
+import '../native/window_router.dart';
 import 'display_model.dart';
 
 export 'display_model.dart' show PreviewLayout;
@@ -13,6 +14,7 @@ export 'display_model.dart' show PreviewLayout;
 class DisplayController extends DisplayModel {
   Win32Api? _win;
   CaptureWorker? _worker;
+  WindowRouter? _windowRouter;
   StreamSubscription<CaptureEvent>? _events;
   Timer? _screenPoll;
   final Map<String, ui.Image> _frames = {};
@@ -82,6 +84,19 @@ class DisplayController extends DisplayModel {
     try {
       _win = Win32Api();
       _refreshMonitors();
+      // Standard HWND routing operates only in the current user session:
+      // new ordinary app windows -> extension; all our windows -> primary.
+      // A routing failure must not take down the Flutter host.
+      try {
+        _windowRouter = WindowRouter(
+          Win32WindowRouteBackend(_win!),
+          () => _monitors,
+        )..start();
+      } catch (e) {
+        _windowRouter?.dispose();
+        _windowRouter = null;
+        debugPrint('Windows window routing unavailable: $e');
+      }
       _worker = CaptureWorker();
       await _worker!.start();
       if (_closed) return;
@@ -333,6 +348,8 @@ class DisplayController extends DisplayModel {
   void dispose() {
     _closed = true;
     _screenPoll?.cancel();
+    _windowRouter?.dispose();
+    _windowRouter = null;
     _events?.cancel();
     _worker?.dispose();
     // Re-enable ordinary capture when closing the app.
