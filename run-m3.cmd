@@ -7,6 +7,7 @@ if not exist "%EXE%" (
     echo [NOTE] dual-screen-console-dxgi.exe and dual-screen-console-gdi.exe are older Rust UI, not M3.
     exit /b 1
 )
-echo [M3] Launching Flutter Material 3: "%EXE%"
+echo [M3] Launching original PR1 Material 3 layout: "%EXE%"
+echo [M3] Safe capture is OFF by default. In the app press Ctrl+Shift+L to toggle live capture.
 start "" "%EXE%"
 exit /b 0
