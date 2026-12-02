@@ -36,6 +36,14 @@ abstract class DisplayModel extends ChangeNotifier {
   void setRecordingMode(bool value);
   void setForceSafePreview(bool value);
   void detectNow();
+  // Streaming operations are optional for preview-only controllers.
+  // In production these are implemented by the isolated Win32 input worker.
+  Future<void> press(DesktopPoint point, int buttons) async {}
+  Future<void> drag(DesktopPoint point) async {}
+  Future<void> release(DesktopPoint point) async {}
+  Future<void> cancelGesture() async {}
+  void keepGestureAlive() {}
+
   Future<void> action(List<DesktopPoint> points, int buttons);
   Future<void> scrollAt(DesktopPoint point, double deltaY);
 }
