@@ -25,13 +25,19 @@ class WindowsInputWorker {
   ];
 
   Future<void> start() async {
-    if (_disposed) throw StateError('Input worker has been disposed');
-    if (_isolate != null) return;
+    if (_disposed) {
+      throw StateError('Input worker has been disposed');
+    }
+    if (_isolate != null) {
+      return;
+    }
     final readyPort = Completer<SendPort>();
     final inbound = ReceivePort();
     _receive = inbound;
     _subscription = inbound.listen((dynamic message) {
-      if (message is! List || message.isEmpty) return;
+      if (message is! List || message.isEmpty) {
+        return;
+      }
       if (message[0] == 'ready' && message.length == 2) {
         if (!readyPort.isCompleted) {
           readyPort.complete(message[1] as SendPort);
@@ -42,9 +48,13 @@ class WindowsInputWorker {
         readyPort.completeError(StateError('${message[1]}'));
         return;
       }
-      if (message.length < 2 || message[1] is! int) return;
+      if (message.length < 2 || message[1] is! int) {
+        return;
+      }
       final job = _pending.remove(message[1] as int);
-      if (job == null || job.isCompleted) return;
+      if (job == null || job.isCompleted) {
+        return;
+      }
       if (message[0] == 'done') {
         job.complete();
       } else {
@@ -63,7 +73,9 @@ class WindowsInputWorker {
       final commands = await readyPort.future.timeout(
         const Duration(seconds: 5),
       );
-      if (_disposed) return;
+      if (_disposed) {
+        return;
+      }
       _commands = commands;
     } catch (_) {
       dispose();
@@ -96,7 +108,9 @@ class WindowsInputWorker {
   }
 
   void dispose() {
-    if (_disposed) return;
+    if (_disposed) {
+      return;
+    }
     _disposed = true;
     _commands?.send(['stop']);
     _commands = null;
@@ -107,7 +121,9 @@ class WindowsInputWorker {
     }
     _pending.clear();
     final subscription = _subscription;
-    if (subscription != null) unawaited(subscription.cancel());
+    if (subscription != null) {
+      unawaited(subscription.cancel());
+    }
     _subscription = null;
     _receive?.close();
     _receive = null;
@@ -129,12 +145,16 @@ void _inputWorkerEntry(SendPort output) {
 
   var queue = Future<void>.value();
   commands.listen((dynamic message) {
-    if (message is! List || message.isEmpty) return;
+    if (message is! List || message.isEmpty) {
+      return;
+    }
     if (message[0] == 'stop') {
       commands.close();
       return;
     }
-    if (message.length < 3 || message[1] is! int) return;
+    if (message.length < 3 || message[1] is! int) {
+      return;
+    }
     final id = message[1] as int;
     queue = queue.then((_) async {
       try {
