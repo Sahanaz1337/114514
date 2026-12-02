@@ -10,6 +10,8 @@ import 'controller/display_controller.dart';
 import 'controller/display_model.dart';
 import 'controller/preview_display_controller.dart';
 import 'controller/screen_windows.dart';
+import 'native/win32_api.dart';
+import 'native/window_router.dart';
 import 'core/monitor.dart';
 import 'theme/app_theme.dart';
 import 'ui/dashboard.dart';
@@ -36,6 +38,9 @@ Future<void> main() async {
   await windowManager.setMinimumSize(const Size(600, 420));
 
   final current = await WindowController.fromCurrentEngine();
+  // Prefer primary monitor before either Flutter engine paints its first frame.
+  // The controller also periodically enforces this after startup.
+  _pinOwnWindowsToPrimaryAtStartup();
   final arguments = ScreenWindowArguments.parse(current.arguments);
   if (arguments != null) {
     await windowManager.setTitle(arguments.title);
@@ -59,6 +64,24 @@ Future<void> main() async {
       ),
     ),
   );
+}
+
+void _pinOwnWindowsToPrimaryAtStartup() {
+  if (!Platform.isWindows) return;
+  try {
+    final api = Win32Api();
+    final native = Win32WindowRouteBackend(api);
+    final primary = api.monitors().where((m) => m.primary).firstOrNull;
+    if (primary == null) return;
+    for (final window in native.windows()) {
+      if (window.processId == native.selfPid &&
+          !WindowRouter.withinPrimary(window.bounds, primary, margin: 12)) {
+        native.move(window, primary);
+      }
+    }
+  } catch (_) {
+    // Failure of window placement must not stop the Material 3 application.
+  }
 }
 
 class MaterialDualScreenApp extends StatefulWidget {
