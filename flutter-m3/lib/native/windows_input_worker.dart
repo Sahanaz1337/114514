@@ -168,10 +168,12 @@ void _inputWorkerEntry(SendPort output) {
 
   var queue = Future<void>.value();
   var lastHeartbeat = DateTime.now();
+  var pressedAt = DateTime.now();
   final watchdog = Timer.periodic(const Duration(milliseconds: 300), (_) {
+    final now = DateTime.now();
     if (win.remoteButtonHeld &&
-        DateTime.now().difference(lastHeartbeat) >
-            const Duration(milliseconds: 1600)) {
+        (now.difference(lastHeartbeat) > const Duration(milliseconds: 1600) ||
+         now.difference(pressedAt) > const Duration(seconds: 8))) {
       try {
         win.remoteCancel();
       } catch (_) {
@@ -223,7 +225,8 @@ void _inputWorkerEntry(SendPort output) {
               DesktopPoint(xy[0] as int, xy[1] as int),
               message[3] as int,
             );
-            lastHeartbeat = DateTime.now();
+            pressedAt = DateTime.now();
+            lastHeartbeat = pressedAt;
           case 'move':
             final xy = message[2] as List<dynamic>;
             win.remoteMove(DesktopPoint(xy[0] as int, xy[1] as int));
