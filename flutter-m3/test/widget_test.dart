@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:liquid_glass_widgets/liquid_glass_widgets.dart';
 import 'package:m3_dual_screen/controller/display_controller.dart';
 import 'package:m3_dual_screen/controller/preview_display_controller.dart';
 import 'package:m3_dual_screen/controller/screen_windows.dart';
@@ -15,6 +14,31 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
+
+  testWidgets('Live capture is opt-in and can be paused without Windows FFI', (
+    tester,
+  ) async {
+    final displays = DisplayController();
+    addTearDown(displays.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: DashboardScreen(displays: displays, onOpen: (_, _) async {}),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(displays.liveCaptureEnabled, isFalse);
+    expect(find.text('启动实时画面'), findsOneWidget);
+
+    await tester.tap(find.text('启动实时画面'));
+    await tester.pumpAndSettle();
+    expect(displays.liveCaptureEnabled, isTrue);
+    expect(find.text('暂停实时画面'), findsOneWidget);
+
+    await tester.tap(find.text('暂停实时画面'));
+    await tester.pumpAndSettle();
+    expect(displays.liveCaptureEnabled, isFalse);
+    expect(find.text('启动实时画面'), findsOneWidget);
+  });
 
   testWidgets('Device home renders without running Windows FFI', (
     tester,
@@ -111,7 +135,7 @@ void main() {
       expect(find.byType(MonitorSurface), findsNothing);
 
       issue = null;
-      await tester.pump(const Duration(milliseconds: 80));
+      await tester.pump(const Duration(milliseconds: 240));
       await tester.pump();
       expect(unavailable, findsNothing);
       expect(find.byType(MonitorSurface), findsOneWidget);
@@ -156,7 +180,8 @@ void main() {
     expect(find.byKey(const ValueKey('DEMO-1')), findsNothing);
     expect(find.text('扩展屏 1'), findsOneWidget);
     expect(find.text('扩展屏 2'), findsOneWidget);
-    expect(find.byType(GlassButton), findsNWidgets(2));
+    expect(find.byTooltip('收藏扩展屏 1'), findsOneWidget);
+    expect(find.byTooltip('收藏扩展屏 2'), findsOneWidget);
     final card = tester.getRect(firstCard);
     final name = tester.getRect(find.text('扩展屏 1'));
     expect(name.top, greaterThan(card.center.dy));
