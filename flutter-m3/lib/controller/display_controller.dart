@@ -24,6 +24,10 @@ class DisplayController extends DisplayModel {
   final Map<String, String> _errors = {};
   final Set<String> _decoding = {};
   final Map<String, int> _frameEpoch = {};
+  // Card thumbnails don't need to rebuild the entire M3 dashboard at the
+  // same rate as an independently controlled screen window.
+  final Map<String, int> _lastThumbnailDecodeMs = {};
+  static const _thumbnailIntervalMs = 300;
   Set<String> _paused = {};
   List<MonitorInfo> _monitors = const [];
   String? _activeMonitorId;
@@ -141,6 +145,7 @@ class DisplayController extends DisplayModel {
           _errors.remove(monitor.id);
           // A pending asynchronous decode must not publish a stale frame.
           _frameEpoch[monitor.id] = (_frameEpoch[monitor.id] ?? 0) + 1;
+          _lastThumbnailDecodeMs.remove(monitor.id);
         }
       }
       if (!found.any((m) => m.id == _activeMonitorId)) {
@@ -154,6 +159,7 @@ class DisplayController extends DisplayModel {
           _captureFrames.remove(id);
           _errors.remove(id);
           _frameEpoch[id] = (_frameEpoch[id] ?? 0) + 1;
+          _lastThumbnailDecodeMs.remove(id);
         }
       }
       _startupError = null;
@@ -209,10 +215,35 @@ class DisplayController extends DisplayModel {
         notifyListeners();
       case CaptureFrame(:final monitorId, :final width, :final height, :final data):
         if (!_monitors.any((m) => m.id == monitorId) ||
-            _paused.contains(monitorId) || _decoding.contains(monitorId)) {
+            _paused.contains(monitorId)) {
           _worker?.acknowledge(monitorId);
           return;
         }
+        final bytes = width * height * 4;
+        if (width <= 0 || height <= 0 ||
+            bytes != data.lengthInBytes || bytes > 12 * 1024 * 1024) {
+          _worker?.acknowledge(monitorId);
+          _errors[monitorId] = '屏幕帧大小异常';
+          notifyListeners();
+          return;
+        }
+        // Keep the newest raw frame available to the separate control window.
+        // This is independent of the slower dashboard thumbnail repaints.
+        _captureFrames[monitorId] = (
+          revision: ++_frameRevision,
+          width: width,
+          height: height,
+          data: data,
+        );
+        final now = DateTime.now().millisecondsSinceEpoch;
+        final previous = _lastThumbnailDecodeMs[monitorId];
+        if (_decoding.contains(monitorId) ||
+            (previous != null &&
+                now - previous < _thumbnailIntervalMs)) {
+          _worker?.acknowledge(monitorId);
+          return;
+        }
+        _lastThumbnailDecodeMs[monitorId] = now;
         _decoding.add(monitorId);
         final frameEpoch = _frameEpoch[monitorId] ?? 0;
         try {
@@ -220,7 +251,7 @@ class DisplayController extends DisplayModel {
               ui.PixelFormat.bgra8888, (ui.Image decoded) {
             _decoding.remove(monitorId);
             _worker?.acknowledge(monitorId);
-            if (_closed ||
+            if (_closed || !_liveCaptureEnabled ||
                 (_frameEpoch[monitorId] ?? 0) != frameEpoch ||
                 _paused.contains(monitorId) ||
                 !_monitors.any((m) => m.id == monitorId)) {
@@ -229,9 +260,6 @@ class DisplayController extends DisplayModel {
             }
             final old = _frames[monitorId];
             _frames[monitorId] = decoded;
-            _captureFrames[monitorId] = (
-              revision: ++_frameRevision, width: width, height: height, data: data,
-            );
             _errors.remove(monitorId);
             notifyListeners();
             _retireImage(old);
@@ -248,7 +276,9 @@ class DisplayController extends DisplayModel {
   void _retireImage(ui.Image? previous) {
     if (previous == null) return;
     // Do not dispose an image until the frame that referenced it is painted.
-    Future<void>.delayed(const Duration(milliseconds: 300), previous.dispose);
+    // Dashboard thumbnails rebuild at most once per 300ms. Retain the old
+    // GPU image across a delayed Flutter frame to avoid black flashes.
+    Future<void>.delayed(const Duration(seconds: 1), previous.dispose);
   }
 
   @override
@@ -327,6 +357,7 @@ class DisplayController extends DisplayModel {
       _frames.clear();
       _captureFrames.clear();
       _errors.clear();
+      _lastThumbnailDecodeMs.clear();
       for (final monitor in _monitors) {
         _frameEpoch[monitor.id] = (_frameEpoch[monitor.id] ?? 0) + 1;
       }
@@ -406,6 +437,7 @@ class DisplayController extends DisplayModel {
     }
     _frames.clear();
     _captureFrames.clear();
+    _lastThumbnailDecodeMs.clear();
     super.dispose();
   }
 }
