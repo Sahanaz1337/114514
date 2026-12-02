@@ -1,3 +1,15 @@
+# 2026-12-02 兼容窗口路由（保持原 M3 布局）
+
+当软件运行时，新打开的普通应用会自动移动到第一个扩展屏（如果存在）。控制台的主窗口及独立预览窗都固定在主屏。原来的 M3 侧栏、收藏、卡片、搜索和玻璃效果不动。
+
+实现只用用户态 Win32 的 `EnumWindows`、`GetWindowThreadProcessId`、`GetWindowRect`、`GetWindowLongPtrW`、`SetWindowPos`，不会安装驱动、注入进程或改变 Windows 显示模式。过滤任务栏、桌面、菜单、已有窗口和工具/弹窗，不持续抢夺其他应用位置。主屏约束约 650ms 执行一次，因此不是强隔离，敏感画面并不能保证零帧泄漏。由于不同权限与独占全屏，不能保证所有程序都能移动。
+
+现在默认预览 8 FPS（此前 4 FPS）、独立操作窗口以 125ms 周期检查更新。Ctrl+Shift+L 仍为隐形的实时画面开关；真实系统指针仍是一个，独立硬件级双指针无法在零驱动前提下实现。
+
+**测试**：加入 `test/window_router_test.dart`（6 项纯逻辑测试）；尚未运行 Windows Flutter analyze/test、Release 构建或 HDMI 物理双屏验收。
+
+---
+
 # Dual Screen Studio — Flutter M3 v0.5.2 (原布局保留版)
 
 ## 黑屏防护不改变 PR #1 UI
