@@ -1,3 +1,46 @@
+# Dual Screen Studio M3 v0.6.0 — 三项用户问题修复（2026-12-02）
+
+**不修改原 PR #1 的 M3 主页面布局、字体、侧栏、玻璃按钮或窗口按钮位置。** 所有改动集中于用户态窗口路由、扩展屏预览鼠标事件、画面捕获及其原有预览组件。
+
+## 1. 控制台启动后，已打开及新打开的软件都迁移到扩展屏
+- 不再对控制台启动前存在的普通顶层程序窗口永久豁免；后台路由在启动时每轮最多搬迁 3 个合格窗口，此后新窗口继续自动路由。
+- 普通应用（包括已打开的 MobaXterm）会尝试进入第一个非主显示器；控制台及其预览子窗口留在主屏。桌面、任务栏、工具弹窗、最小化窗口等不会被强制移动；最小化程序恢复为普通可见窗口后才会处理。
+- 使用 `EnumWindows`、`SetWindowPos` 等官方用户态接口，不改注册表/驱动/屏幕模式。跨进程移动是 best-effort，**不能保证绝对零帧出现在错误屏幕**，权限更高的软件或独占全屏应用也可能拒绝。
+
+## 2. 左键长按不再等松开后才发送
+- 原逻辑只在 `PointerUp` 时重放全部移动路径，因此目标应用在整个长按期间没有收到实际 `mouse-down`。
+- 现在扩展屏预览使用连续 `screenPress`（立刻按下）、`screenDrag`（限频移动）、`screenRelease`（松开）以及 `screenCancel`（取消）；由独立 Dart input isolate 通过 `SendInput` 执行。
+- 增加 250ms 保活与 1.6 秒失联 watchdog；即便保活存在，连续按住超过 8 秒也会强制释放，避免系统左键残留。
+- 关闭子窗口、暂停屏幕捕获、鼠标取消事件也会发送 release/cancel；在子窗口按 `Esc` 可紧急松键。
+- **仍然不是独立的第二个 Windows 原生光标。** 物理系统指针是共享的，输入时可能临时跳转至 HDMI 目标位置。完全分离的两个真实系统指针无法靠此无驱动用户态方案保证。
+
+## 3. 连接后预览很糊、很卡
+- 老版 GDI 默认最多 **960×600 / 8 FPS**。现在高质量模式优先使用新加的 **Rust + DXGI Desktop Duplication** DLL，读取 GPU 桌面帧，在跨入 Dart 前限制为不超过 **1920×1080 BGRA**，上限 16 FPS；独立窗口最多约 12.5Hz 更新，不无限排队。
+- Windows 构建脚本在检测到 Cargo/MSVC 时尝试编译并打包 `dual_screen_dxgi.dll`。构建成功显示 **`[PASS] RUST_DXGI_DLL_INCLUDED`**；找不到 Rust 或 GPU 初始化失败，则自动退回兼容 GDI（高质量最多 1600×900、平衡模式最多 1280×720）。
+- 主窗口 `Ctrl+Shift+Q` 切换高质量和 GDI 平衡模式，不增加界面控件；`Ctrl+Shift+L` 开关实时捕获；`Ctrl+Shift+R` 开关新旧程序自动路由。
+- GDI 仍由 CPU 读取及缩放，不可能保证达到原生 60Hz 桌面手感。Rust DXGI 的 D3D11 CPU staging/readback 也仍有成本，本版并非零拷贝 Flutter GPU texture。画面受 DRM、UAC、安全桌面及应用权限限制。
+
+## 构建与运行（已克隆的 Windows PowerShell 5.1）
+
+```powershell
+$ErrorActionPreference='Stop'
+Get-Process DualScreenStudio_M3 -ErrorAction SilentlyContinue | Stop-Process -Force
+cd "$env:USERPROFILE\Downloads\114514-M3-SAFE"
+git pull --ff-only origin fix/m3-blackscreen-safe-ui-20261202
+if($LASTEXITCODE -ne 0){throw 'GIT_PULL_FAILED'}
+.\build-and-run-m3.cmd
+if($LASTEXITCODE -ne 0){throw 'BUILD_FAILED'}
+```
+
+如果输出 `[PASS] RUST_DXGI_DLL_INCLUDED`，请复制**整个** `dist\DualScreenStudio_M3\` 目录，包含 `dual_screen_dxgi.dll`，才能在别的 Windows 电脑上使用 GPU 捕获；否则当前将使用 GDI 兼容模式。
+
+## 验证状态
+- 已提交代码与回归测试，包含启动迁移既有窗口、左键按下/移动/松开/取消、超时安全策略、质量档位和负坐标验证。
+- **本环境没有 Windows + Flutter + MSVC + Rust 编译链及真实 HDMI 双屏，因此尚未通过 Flutter analyze、flutter test、Rust cargo build、Windows Release、MobaXterm 和长时间输入/帧率实测。** Rust GPU 模块为**可选实验性后端**，失败必须回退 GDI；不能在取得主机日志前宣称高清和卡顿已彻底解决。
+- 原 M3 界面的核心页面、主题和卡片布局保持不动；在 MonitorSurface 增加的实时输入回调不改变布局几何。
+
+---
+
 # v0.5.4 — 虚拟鼠标与卡顿优化（2026-12-02）
 
 **保持原 PR #1 的 M3 界面几何布局**：侧栏、导航、玻璃收藏按钮、卡片大小/圆角、字体和标题栏位置均未调整。本次只在原 `MonitorSurface` 内叠加一个不会拦截点击的指针画层。
