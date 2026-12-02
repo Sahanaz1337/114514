@@ -24,6 +24,8 @@ abstract class DisplayModel extends ChangeNotifier {
   bool get recordingMode;
   bool get forceSafePreview;
   int get fps;
+  bool get highQuality => true;
+  void setHighQuality(bool enabled) {}
   PreviewLayout get layout;
 
   ui.Image? frameFor(String id);
