@@ -43,8 +43,12 @@ class _DxgiLibrary {
   static _DxgiLibrary? _cached;
 
   static _DxgiLibrary? maybeLoad() {
-    if (!Platform.isWindows) return null;
-    if (_attempted) return _cached;
+    if (!Platform.isWindows) {
+      return null;
+    }
+    if (_attempted) {
+      return _cached;
+    }
     _attempted = true;
     try {
       final executableDirectory = File(Platform.resolvedExecutable).parent.path;
@@ -52,7 +56,9 @@ class _DxgiLibrary {
         '$executableDirectory\\dual_screen_dxgi.dll',
       );
       final binding = _DxgiLibrary(library);
-      if (binding.version() != 1) return null;
+      if (binding.version() != 1) {
+        return null;
+      }
       _cached = binding;
       return binding;
     } catch (_) {
@@ -81,16 +87,22 @@ class DxgiCaptureSession implements CaptureSource {
 
   static DxgiCaptureSession? tryOpen(MonitorInfo monitor) {
     final binding = _DxgiLibrary.maybeLoad();
-    if (binding == null) return null;
+    if (binding == null) {
+      return null;
+    }
     final name = monitor.id.toNativeUtf16();
     Pointer<Void> handle = nullptr;
     try {
       handle = binding.open(name, monitor.id.codeUnits.length);
-      if (handle == nullptr) return null;
+      if (handle == nullptr) {
+        return null;
+      }
       final w = calloc<Uint32>();
       final h = calloc<Uint32>();
       try {
-        if (binding.dimensions(handle, w, h) != 0) return null;
+        if (binding.dimensions(handle, w, h) != 0) {
+          return null;
+        }
         final width = w.value;
         final height = h.value;
         if (width <= 0 || height <= 0 || width > 4096 || height > 2160 ||
@@ -107,17 +119,25 @@ class DxgiCaptureSession implements CaptureSource {
     } catch (_) {
       return null;
     } finally {
-      if (handle != nullptr) binding.close(handle);
+      if (handle != nullptr) {
+        binding.close(handle);
+      }
       calloc.free(name);
     }
   }
 
   @override
   Uint8List? capture({bool copyPixels = true}) {
-    if (_disposed) throw StateError('DXGI session disposed');
+    if (_disposed) {
+      throw StateError('DXGI session disposed');
+    }
     final result = _binding.next(_handle, _pixels, _capacity, 6);
-    if (result == 1) return null; // No fresh desktop frame.
-    if (result == 2) throw StateError('DXGI_ACCESS_LOST');
+    if (result == 1) {
+      return null; // No fresh desktop frame.
+    }
+    if (result == 2) {
+      throw StateError('DXGI_ACCESS_LOST');
+    }
     if (result != 0) {
       throw StateError('DXGI_CAPTURE_ERROR_$result');
     }
@@ -129,7 +149,9 @@ class DxgiCaptureSession implements CaptureSource {
 
   @override
   void dispose() {
-    if (_disposed) return;
+    if (_disposed) {
+      return;
+    }
     _disposed = true;
     _binding.close(_handle);
     calloc.free(_pixels);
