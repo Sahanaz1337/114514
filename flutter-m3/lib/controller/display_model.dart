@@ -13,6 +13,9 @@ abstract class DisplayModel extends ChangeNotifier {
   // Preview controllers can remain simulated; real Windows capture is opt-in.
   bool get liveCaptureEnabled => true;
   void setLiveCaptureEnabled(bool enabled) {}
+  // Emergency opt-out for window routing, without changing the UI layout.
+  bool get windowRoutingEnabled => false;
+  void setWindowRoutingEnabled(bool enabled) {}
   List<MonitorInfo> get monitors;
   int get connectedCount => monitors.length;
   String? get activeMonitorId;
