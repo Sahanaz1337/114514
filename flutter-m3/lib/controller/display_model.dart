@@ -10,6 +10,9 @@ typedef ScreenFrame = ({int revision, int width, int height, Uint8List data});
 
 abstract class DisplayModel extends ChangeNotifier {
   bool get isPreview => false;
+  // Preview controllers can remain simulated; real Windows capture is opt-in.
+  bool get liveCaptureEnabled => true;
+  void setLiveCaptureEnabled(bool enabled) {}
   List<MonitorInfo> get monitors;
   int get connectedCount => monitors.length;
   String? get activeMonitorId;
