@@ -23,6 +23,7 @@ class DisplayController extends DisplayModel {
   final Map<String, ui.Image> _frames = {};
   final Map<String, ScreenFrame> _captureFrames = {};
   final Map<String, int> _childPreviewActiveUntil = {};
+  final Map<String, int> _childPriorityPulseMs = {};
   int _frameRevision = 0;
   final Map<String, String> _errors = {};
   final Set<String> _decoding = {};
@@ -71,10 +72,17 @@ class DisplayController extends DisplayModel {
   @override
   void markInteractiveWindow(String monitorId, bool active) {
     if (active) {
-      _childPreviewActiveUntil[monitorId] =
-          DateTime.now().millisecondsSinceEpoch + 2500;
+      final now = DateTime.now().millisecondsSinceEpoch;
+      _childPreviewActiveUntil[monitorId] = now + 2500;
+      final lastPulse = _childPriorityPulseMs[monitorId] ?? 0;
+      if (now - lastPulse >= 800) {
+        _childPriorityPulseMs[monitorId] = now;
+        _worker?.markInteractiveMonitor(monitorId, true);
+      }
     } else {
       _childPreviewActiveUntil.remove(monitorId);
+      _childPriorityPulseMs.remove(monitorId);
+      _worker?.markInteractiveMonitor(monitorId, false);
     }
   }
   @override
@@ -431,6 +439,7 @@ class DisplayController extends DisplayModel {
       _errors.clear();
       _lastThumbnailDecodeMs.clear();
       _childPreviewActiveUntil.clear();
+      _childPriorityPulseMs.clear();
       for (final monitor in _monitors) {
         _frameEpoch[monitor.id] = (_frameEpoch[monitor.id] ?? 0) + 1;
       }
@@ -551,6 +560,7 @@ class DisplayController extends DisplayModel {
     _captureFrames.clear();
     _lastThumbnailDecodeMs.clear();
     _childPreviewActiveUntil.clear();
+    _childPriorityPulseMs.clear();
     super.dispose();
   }
 }
