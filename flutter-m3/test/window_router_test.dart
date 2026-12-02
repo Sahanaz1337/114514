@@ -15,6 +15,10 @@ class FakeWindowBackend implements WindowRouteBackend {
   @override
   int get selfPid => 42;
 
+  int? activeHwnd;
+  @override
+  int? get foregroundWindow => activeHwnd;
+
   final entries = <int, RouteWindow>{};
   final moves = <(int, String)>[];
   bool allowMove = true;
@@ -129,4 +133,48 @@ void main() {
       ), isFalse,
     );
   });
+  test('Reactivated existing singleton MobaXterm window is routed', () {
+    final fake = FakeWindowBackend()
+      ..add(1, 42, const DesktopRect(50, 50, 850, 650))
+      ..add(99, 420, const DesktopRect(120, 120, 1120, 850))
+      ..activeHwnd = 1;
+    final router = WindowRouter(fake, () => [primary, secondary])..start();
+    addTearDown(router.dispose);
+
+    expect(fake.moves, isEmpty); // Do not steal pre-existing windows.
+    fake.activeHwnd = 99; // User reopens the existing single-instance app.
+    router.scan();
+    expect(fake.moves, [(99, 'HDMI')]);
+    router.scan();
+    // No repeated moves after the application reached the target screen.
+    expect(fake.moves, [(99, 'HDMI')]);
+  });
+
+  test('Only one foreign window is routed per scan to limit UI pressure', () {
+    final fake = FakeWindowBackend();
+    final router = WindowRouter(fake, () => [primary, secondary])..start();
+    addTearDown(router.dispose);
+    fake.add(81, 500, const DesktopRect(50, 60, 720, 530));
+    fake.add(82, 600, const DesktopRect(70, 80, 750, 540));
+    router.scan();
+    expect(fake.moves.length, 1);
+    router.scan();
+    expect(fake.moves.length, 2);
+    expect(fake.moves.map((m) => m.$1).toSet(), {81, 82});
+  });
+
+  test('Failed own-window moves are retried with a bounded backoff', () {
+    final fake = FakeWindowBackend()
+      ..allowMove = false
+      ..add(42, 42, const DesktopRect(-2000, 0, -1000, 700));
+    final router = WindowRouter(fake, () => [primary, secondary])..start();
+    addTearDown(router.dispose);
+    expect(fake.moves, [(42, 'PRIMARY')]);
+    router.scan(); // Tick 2
+    router.scan(); // Tick 3
+    expect(fake.moves.length, 1);
+    router.scan(); // Tick 4: retry
+    expect(fake.moves, [(42, 'PRIMARY'), (42, 'PRIMARY')]);
+  });
+
 }
