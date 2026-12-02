@@ -156,6 +156,8 @@ class _ScreenWindowState extends State<ScreenWindow> {
   @override
   void dispose() {
     _poll?.cancel();
+    // Release the global Windows button if the user closes the child mid-drag.
+    unawaited(_send('screenCancel', {}));
     _retireFrame(_frame);
     super.dispose();
   }
@@ -174,6 +176,18 @@ class _ScreenWindowState extends State<ScreenWindow> {
         : MonitorSurface(
             monitor: monitor,
             enabled: true,
+            onPress: (point, buttons) => _send('screenPress', {
+              'point': [point.x, point.y],
+              'buttons': buttons,
+            }),
+            onDrag: (point) => _send('screenDrag', {
+              'point': [point.x, point.y],
+            }),
+            onRelease: (point) => _send('screenRelease', {
+              'point': [point.x, point.y],
+            }),
+            onCancel: () => _send('screenCancel', {}),
+            onKeepAlive: () => _send('screenKeepAlive', {}),
             onAction: (points, buttons) => _send('screenAction', {
               'points': [
                 for (final p in points) [p.x, p.y],
