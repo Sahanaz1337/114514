@@ -63,6 +63,12 @@ class CaptureWorker {
     }
   }
 
+  // Backpressure: a frame is not produced again until the UI has decoded or
+  // discarded its predecessor. This prevents unbounded pixel-transfer queues.
+  void acknowledge(String monitorId) {
+    _commands?.send(['ack', monitorId]);
+  }
+
   void configure(List<MonitorInfo> monitors, Set<String> paused, int fps) {
     _commands?.send([
       'config',
@@ -90,6 +96,7 @@ void _captureWorkerEntry(SendPort toMain) {
   final commands = ReceivePort();
   final win = Win32Api();
   final sessions = <String, Win32GdiCaptureSession>{};
+  final awaitingAck = <String>{};
   var displays = <MonitorInfo>[];
   var pausedIds = <String>{};
   Timer? ticker;
@@ -105,11 +112,12 @@ void _captureWorkerEntry(SendPort toMain) {
 
   void frameTick() {
     for (final m in displays) {
-      if (pausedIds.contains(m.id)) continue;
+      if (pausedIds.contains(m.id) || awaitingAck.contains(m.id)) continue;
       try {
         final session = sessions.putIfAbsent(m.id,
             () => Win32GdiCaptureSession(win, m));
         final bgra = session.capture();
+        awaitingAck.add(m.id);
         toMain.send([
           'frame', m.id, session.width, session.height,
           TransferableTypedData.fromList([bgra]),
@@ -121,6 +129,7 @@ void _captureWorkerEntry(SendPort toMain) {
           lastIssue[m.id] = now;
           toMain.send(['error', m.id, e.toString()]);
         }
+        awaitingAck.remove(m.id);
         sessions.remove(m.id)?.dispose();
       }
     }
@@ -131,7 +140,14 @@ void _captureWorkerEntry(SendPort toMain) {
     if (message[0] == 'stop') {
       ticker?.cancel();
       disposeSessions();
+      awaitingAck.clear();
       commands.close();
+      return;
+    }
+    if (message[0] == 'ack') {
+      if (message.length > 1 && message[1] is String) {
+        awaitingAck.remove(message[1] as String);
+      }
       return;
     }
     if (message[0] != 'config') return;
@@ -158,6 +174,9 @@ void _captureWorkerEntry(SendPort toMain) {
         sessions.remove(id)?.dispose();
       }
     }
+    // Discard ack debt for displays no longer being captured.
+    awaitingAck.removeWhere((id) => nextPaused.contains(id) ||
+        !nextById.containsKey(id) || currentById[id] != nextById[id]);
     displays = nextDisplays;
     pausedIds = nextPaused;
     final fps = (message[3] as int).clamp(2, 15);
