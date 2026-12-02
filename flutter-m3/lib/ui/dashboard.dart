@@ -113,6 +113,11 @@ class _DashboardScreenState extends State<DashboardScreen>
   }
 
   Future<void> _open(MonitorInfo monitor, String title) async {
+    if (!widget.displays.isPreview &&
+        !widget.displays.liveCaptureEnabled) {
+      _showError('当前为安全预览模式，请先点击“启动实时画面”');
+      return;
+    }
     try {
       await widget.onOpen(monitor, title);
     } catch (_) {
