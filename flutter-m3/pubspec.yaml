@@ -13,6 +13,7 @@ dependencies:
   ffi: ^2.1.4
   desktop_multi_window: 0.3.1
   shared_preferences: ^2.5.6
+  liquid_glass_widgets: 1.13.0
   window_manager: 0.5.2
 
 dev_dependencies:
