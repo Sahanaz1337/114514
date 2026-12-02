@@ -246,10 +246,10 @@ class DisplayController extends DisplayModel {
   }
 
   @override
-  void setLiveCaptureEnabled(bool value) {
-    if (_closed || _liveCaptureEnabled == value) return;
-    _liveCaptureEnabled = value;
-    if (!value) {
+  void setLiveCaptureEnabled(bool enabled) {
+    if (_closed || _liveCaptureEnabled == enabled) return;
+    _liveCaptureEnabled = enabled;
+    if (!enabled) {
       // Immediately stop the worker and release buffered preview images.
       // The normal desktop and Windows display settings remain untouched.
       final api = _win;
