@@ -378,7 +378,9 @@ class Win32Api {
   static List<DesktopPoint> sampleDragPath(
     List<DesktopPoint> points, {int maxSamples = 24}
   ) {
-    if (maxSamples < 2 || points.length <= maxSamples) return points;
+    if (maxSamples < 2 || points.length <= maxSamples) {
+      return points;
+    }
     final result = <DesktopPoint>[points.first];
     final length = points.length - 1;
     for (var step = 1; step < maxSamples - 1; step++) {
