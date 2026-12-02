@@ -405,7 +405,9 @@ class Win32Api {
   }
 
   void remoteMove(DesktopPoint point) {
-    if (_remoteButtons == 0) return;
+    if (_remoteButtons == 0) {
+      return;
+    }
     if (setCursorPos(point.x, point.y) == 0) {
       throw StateError('SetCursorPos failed: ${getLastError()}');
     }
@@ -413,7 +415,9 @@ class Win32Api {
   }
 
   Future<void> remoteEnd(DesktopPoint point) async {
-    if (_remoteButtons == 0) return;
+    if (_remoteButtons == 0) {
+      return;
+    }
     try {
       remoteMove(point);
     } finally {
@@ -435,7 +439,9 @@ class Win32Api {
 
   // The watchdog and cancel/close paths must always send a button-up.
   void remoteCancel() {
-    if (_remoteButtons == 0) return;
+    if (_remoteButtons == 0) {
+      return;
+    }
     final saved = _remoteOriginal;
     final last = _remoteLast;
     final (_, up) = _buttonFlags(_remoteButtons);
