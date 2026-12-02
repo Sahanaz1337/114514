@@ -3,6 +3,7 @@ import 'dart:isolate';
 import 'dart:typed_data';
 
 import '../core/monitor.dart';
+import 'frame_change_filter.dart';
 import 'win32_api.dart';
 
 sealed class CaptureEvent {}
@@ -97,6 +98,7 @@ void _captureWorkerEntry(SendPort toMain) {
   final win = Win32Api();
   final sessions = <String, Win32GdiCaptureSession>{};
   final awaitingAck = <String>{};
+  final changes = FrameChangeFilter();
   var displays = <MonitorInfo>[];
   var pausedIds = <String>{};
   Timer? ticker;
@@ -119,6 +121,15 @@ void _captureWorkerEntry(SendPort toMain) {
         // TransferableTypedData copies immediately. Reading directly from
         // the live DIB avoids a redundant 1-2 MiB heap allocation per frame.
         final bgra = session.capture(copyPixels: false);
+        if (!changes.shouldSend(
+          m.id,
+          bgra,
+          session.width,
+          session.height,
+          DateTime.now().millisecondsSinceEpoch,
+        )) {
+          continue;
+        }
         awaitingAck.add(m.id);
         toMain.send([
           'frame', m.id, session.width, session.height,
@@ -132,6 +143,7 @@ void _captureWorkerEntry(SendPort toMain) {
           toMain.send(['error', m.id, e.toString()]);
         }
         awaitingAck.remove(m.id);
+        changes.forget(m.id);
         sessions.remove(m.id)?.dispose();
       }
     }
@@ -143,6 +155,7 @@ void _captureWorkerEntry(SendPort toMain) {
       ticker?.cancel();
       disposeSessions();
       awaitingAck.clear();
+      changes.clear();
       commands.close();
       return;
     }
@@ -174,6 +187,7 @@ void _captureWorkerEntry(SendPort toMain) {
       if (nextPaused.contains(id) || nextById[id] == null ||
           currentById[id] != nextById[id]) {
         sessions.remove(id)?.dispose();
+        changes.forget(id);
       }
     }
     // Discard ack debt for displays no longer being captured.
