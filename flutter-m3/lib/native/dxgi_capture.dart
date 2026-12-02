@@ -93,7 +93,9 @@ class DxgiCaptureSession implements CaptureSource {
     final name = monitor.id.toNativeUtf16();
     Pointer<Void> handle = nullptr;
     try {
-      handle = binding.open(name, monitor.id.codeUnits.length);
+      // toNativeUtf16 returns Pointer<Utf16>; Rust reads the same UTF-16
+      // code units through a Pointer<Uint16> C ABI.
+      handle = binding.open(name.cast<Uint16>(), monitor.id.codeUnits.length);
       if (handle == nullptr) {
         return null;
       }
