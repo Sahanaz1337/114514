@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:liquid_glass_widgets/liquid_glass_widgets.dart';
 import 'package:m3_dual_screen/controller/display_controller.dart';
 import 'package:m3_dual_screen/controller/preview_display_controller.dart';
 import 'package:m3_dual_screen/controller/screen_windows.dart';
@@ -15,29 +16,40 @@ import 'package:shared_preferences/shared_preferences.dart';
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
 
-  testWidgets('Live capture is opt-in and can be paused without Windows FFI', (
+  testWidgets('Ctrl+Shift+L toggles capture without changing the M3 layout', (
     tester,
   ) async {
-    final displays = DisplayController();
-    addTearDown(displays.dispose);
+    tester.view.physicalSize = const Size(1280, 850);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final displays = _SafetyShortcutPreview();
     await tester.pumpWidget(
-      MaterialApp(
-        home: DashboardScreen(displays: displays, onOpen: (_, _) async {}),
+      MaterialDualScreenApp(
+        displays: displays,
+        onOpen: (_, _) async {},
       ),
     );
     await tester.pumpAndSettle();
+    expect(find.byType(GlassButton), findsNWidgets(2));
     expect(displays.liveCaptureEnabled, isFalse);
-    expect(find.text('启动实时画面'), findsOneWidget);
 
-    await tester.tap(find.text('启动实时画面'));
-    await tester.pumpAndSettle();
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.keyL);
+    await tester.pump();
     expect(displays.liveCaptureEnabled, isTrue);
-    expect(find.text('暂停实时画面'), findsOneWidget);
 
-    await tester.tap(find.text('暂停实时画面'));
-    await tester.pumpAndSettle();
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.keyL);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.keyL);
+    await tester.pump();
     expect(displays.liveCaptureEnabled, isFalse);
-    expect(find.text('启动实时画面'), findsOneWidget);
+
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.keyL);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 
   testWidgets('Device home renders without running Windows FFI', (
@@ -180,8 +192,7 @@ void main() {
     expect(find.byKey(const ValueKey('DEMO-1')), findsNothing);
     expect(find.text('扩展屏 1'), findsOneWidget);
     expect(find.text('扩展屏 2'), findsOneWidget);
-    expect(find.byTooltip('收藏扩展屏 1'), findsOneWidget);
-    expect(find.byTooltip('收藏扩展屏 2'), findsOneWidget);
+    expect(find.byType(GlassButton), findsNWidgets(2));
     final card = tester.getRect(firstCard);
     final name = tester.getRect(find.text('扩展屏 1'));
     expect(name.top, greaterThan(card.center.dy));
@@ -305,8 +316,7 @@ void main() {
         case 'isMaximized':
           return maximized;
         case 'isFullScreen':
-          // window_manager checks this before startDragging() on Windows.
-          // Return a real bool instead of null from the mock channel.
+          // The Windows drag handler checks full-screen state before dragging.
           return false;
         case 'maximize':
           maximized = true;
@@ -357,4 +367,17 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
   });
+}
+
+class _SafetyShortcutPreview extends PreviewDisplayController {
+  bool _live = false;
+
+  @override
+  bool get liveCaptureEnabled => _live;
+
+  @override
+  void setLiveCaptureEnabled(bool value) {
+    _live = value;
+    notifyListeners();
+  }
 }
