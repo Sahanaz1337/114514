@@ -56,22 +56,22 @@ class FakeWindowBackend implements WindowRouteBackend {
 }
 
 void main() {
-  test('Existing apps stay put; new app goes to the HDMI extension', () {
+  test('Existing apps and newly launched apps route to HDMI', () {
     final fake = FakeWindowBackend()
       ..add(1, 42, const DesktopRect(100, 100, 880, 700))
       ..add(2, 200, const DesktopRect(200, 200, 900, 800));
     final router = WindowRouter(fake, () => [primary, secondary])..start();
     addTearDown(router.dispose);
 
-    expect(fake.moves, isEmpty);
+    expect(fake.moves, [(2, 'HDMI')]);
     fake.add(3, 300, const DesktopRect(250, 220, 1100, 850));
     router.scan();
-    expect(fake.moves, [(3, 'HDMI')]);
+    expect(fake.moves, [(2, 'HDMI'), (3, 'HDMI')]);
     expect(
       WindowRouter.containsCenter(fake.entries[3]!.bounds, secondary), isTrue,
     );
     expect(
-      WindowRouter.containsCenter(fake.entries[2]!.bounds, primary), isTrue,
+      WindowRouter.containsCenter(fake.entries[2]!.bounds, secondary), isTrue,
     );
   });
 
@@ -138,7 +138,7 @@ void main() {
       ), isFalse,
     );
   });
-  test('Reactivated existing singleton MobaXterm window is routed', () {
+  test('Already-open singleton MobaXterm routes without activation', () {
     final fake = FakeWindowBackend()
       ..add(1, 42, const DesktopRect(50, 50, 850, 650))
       ..add(99, 420, const DesktopRect(120, 120, 1120, 850))
@@ -146,26 +146,38 @@ void main() {
     final router = WindowRouter(fake, () => [primary, secondary])..start();
     addTearDown(router.dispose);
 
-    expect(fake.moves, isEmpty); // Do not steal pre-existing windows.
-    fake.activeHwnd = 99; // User reopens the existing single-instance app.
-    router.scan();
-    expect(fake.moves, [(99, 'HDMI')]);
+    expect(fake.moves, [(99, 'HDMI')]); // Startup routes existing apps.
+    fake.activeHwnd = 99;
     router.scan();
     // No repeated moves after the application reached the target screen.
     expect(fake.moves, [(99, 'HDMI')]);
   });
 
-  test('Only one foreign window is routed per scan to limit UI pressure', () {
+  test('Move up to three ordinary windows per scan without UI polling', () {
     final fake = FakeWindowBackend();
     final router = WindowRouter(fake, () => [primary, secondary])..start();
     addTearDown(router.dispose);
     fake.add(81, 500, const DesktopRect(50, 60, 720, 530));
     fake.add(82, 600, const DesktopRect(70, 80, 750, 540));
     router.scan();
-    expect(fake.moves.length, 1);
+    expect(fake.moves.length, 2);
     router.scan();
     expect(fake.moves.length, 2);
     expect(fake.moves.map((m) => m.$1).toSet(), {81, 82});
+  });
+
+  test('Existing application backlog drains in bounded batches', () {
+    final fake = FakeWindowBackend();
+    for (var i = 0; i < 7; i++) {
+      fake.add(300 + i, 500 + i, DesktopRect(50 + i, 60, 700, 500));
+    }
+    final router = WindowRouter(fake, () => [primary, secondary])..start();
+    addTearDown(router.dispose);
+    expect(fake.moves.length, 3);
+    router.scan();
+    expect(fake.moves.length, 6);
+    router.scan();
+    expect(fake.moves.length, 7);
   });
 
   test('Failed own-window moves are retried with a bounded backoff', () {
