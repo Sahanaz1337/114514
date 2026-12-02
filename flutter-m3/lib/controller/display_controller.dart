@@ -192,7 +192,10 @@ class DisplayController extends DisplayModel {
   void _configureCapture() => _worker?.configure(_monitors, pausedIds, _fps);
 
   void _onCaptureEvent(CaptureEvent event) {
-    if (_closed || !_liveCaptureEnabled) return;
+    if (_closed || !_liveCaptureEnabled) {
+      if (event is CaptureFrame) _worker?.acknowledge(event.monitorId);
+      return;
+    }
     switch (event) {
       case CaptureFailure(:final monitorId, :final message):
         _errors[monitorId] = message;
@@ -200,6 +203,7 @@ class DisplayController extends DisplayModel {
       case CaptureFrame(:final monitorId, :final width, :final height, :final data):
         if (!_monitors.any((m) => m.id == monitorId) ||
             _paused.contains(monitorId) || _decoding.contains(monitorId)) {
+          _worker?.acknowledge(monitorId);
           return;
         }
         _decoding.add(monitorId);
@@ -208,6 +212,7 @@ class DisplayController extends DisplayModel {
           ui.decodeImageFromPixels(data, width, height,
               ui.PixelFormat.bgra8888, (ui.Image decoded) {
             _decoding.remove(monitorId);
+            _worker?.acknowledge(monitorId);
             if (_closed ||
                 (_frameEpoch[monitorId] ?? 0) != frameEpoch ||
                 _paused.contains(monitorId) ||
@@ -226,6 +231,7 @@ class DisplayController extends DisplayModel {
           });
         } catch (e) {
           _decoding.remove(monitorId);
+          _worker?.acknowledge(monitorId);
           _errors[monitorId] = '画面解码失败：$e';
           notifyListeners();
         }
