@@ -495,7 +495,7 @@ class Win32GdiCaptureSession {
   late final Pointer<Uint8> pixels;
   bool disposed = false;
 
-  Uint8List capture() {
+  Uint8List capture({bool copyPixels = true}) {
     if (disposed) throw StateError('capture session disposed');
     // Downsample directly in GDI; avoid 4K raw frame transfers to Flutter UI.
     final ok = api.stretchBlt(
@@ -506,7 +506,11 @@ class Win32GdiCaptureSession {
     if (ok == 0) {
       throw StateError('StretchBlt failed: ${api.getLastError()}');
     }
-    return Uint8List.fromList(pixels.asTypedList(width * height * 4));
+    final nativePixels = pixels.asTypedList(width * height * 4);
+    // When the caller immediately transfers the frame to another Dart isolate,
+    // avoid an extra heap-sized copy. The native view is only valid until the
+    // next capture or session disposal.
+    return copyPixels ? Uint8List.fromList(nativePixels) : nativePixels;
   }
 
   void dispose() {
