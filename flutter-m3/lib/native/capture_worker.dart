@@ -122,7 +122,9 @@ void _captureWorkerEntry(SendPort toMain) {
   void recordBackend(String monitorId, String backend, int width, int height) {
     try {
       final localAppData = Platform.environment['LOCALAPPDATA'];
-      if (localAppData == null || localAppData.isEmpty) return;
+      if (localAppData == null || localAppData.isEmpty) {
+        return;
+      }
       final path = File(
         '$localAppData\\DualScreenStudio\\capture-backend.log',
       );
