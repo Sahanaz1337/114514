@@ -2,8 +2,8 @@
 // registry edits, or Windows display-mode changes are required.
 //
 // Rules:
-//   * Existing non-owned windows are left alone at startup.
-//   * Newly opened ordinary application windows move to an extension monitor.
+//   * Existing ordinary app windows are moved on startup (including MobaXterm).
+//   * Newly opened ordinary app windows are also routed to the extension.
 //   * Every window of this process is kept within the PRIMARY monitor.
 // This is best effort: other programs may reject cross-process positioning.
 import 'dart:async';
@@ -43,7 +43,6 @@ class WindowRouter {
 
   final WindowRouteBackend backend;
   final List<MonitorInfo> Function() monitors;
-  final _baselineHandles = <int>{};
   final _completed = <int>{};
   final _attempts = <int, int>{};
   final _lastOwnMoveTick = <int, int>{};
@@ -55,15 +54,15 @@ class WindowRouter {
 
   static const _primaryMargin = 12;
 
-  /// Visibility/cursor/layout are not changed for windows that existed
-  /// before this controller started.
+  /// Route currently open normal application windows on the first scan and
+  /// route new arrivals thereafter. Scanning runs on a worker isolate.
   void start() {
     if (_timer != null) return;
-    _baselineHandles.addAll(backend.windows().map((w) => w.handle));
     _lastForeground = backend.foregroundWindow;
     _initialized = true;
     scan();
-    _timer = Timer.periodic(const Duration(milliseconds: 1200), (_) => scan());
+    // Drain the initial window backlog rapidly, without blocking Flutter UI.
+    _timer = Timer.periodic(const Duration(milliseconds: 700), (_) => scan());
   }
 
   void scan() {
@@ -76,11 +75,9 @@ class WindowRouter {
       final extension = displays.where((m) => !m.primary).firstOrNull;
       _tick++;
       final foreground = backend.foregroundWindow;
-      final newlyActivated = foreground != _lastForeground ? foreground : null;
       _lastForeground = foreground;
       final windows = backend.windows();
       final current = windows.map((w) => w.handle).toSet();
-      _baselineHandles.removeWhere((hwnd) => !current.contains(hwnd));
       _completed.removeWhere((hwnd) => !current.contains(hwnd));
       _attempts.removeWhere((hwnd, _) => !current.contains(hwnd));
       _lastOwnMoveTick.removeWhere((hwnd, _) => !current.contains(hwnd));
@@ -102,15 +99,12 @@ class WindowRouter {
         if (extension == null ||
             _completed.contains(window.handle) ||
             !window.eligible ||
-            foreignMovesThisScan >= 1) {
+            foreignMovesThisScan >= 3) {
           continue;
         }
-        // Reopening a single-instance MobaXterm merely activates its old HWND.
-        // Move a pre-existing app only if the user activates it after startup.
-        if (_baselineHandles.contains(window.handle)) {
-          if (newlyActivated != window.handle) continue;
-          _baselineHandles.remove(window.handle);
-        }
+        // No baseline exclusion: users requested ALL existing ordinary windows
+        // and future windows to be routed when the controller starts. If a
+        // minimized app becomes visible later it is handled on a later scan.
         // A new program which already opened on the extension is left alone.
         if (containsCenter(window.bounds, extension)) {
           _completed.add(window.handle);
@@ -140,7 +134,6 @@ class WindowRouter {
     _timer?.cancel();
     _timer = null;
     _initialized = false;
-    _baselineHandles.clear();
     _attempts.clear();
     _completed.clear();
     _lastOwnMoveTick.clear();
