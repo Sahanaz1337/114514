@@ -58,6 +58,14 @@ class ScreenWindows {
   Future<dynamic> handle(MethodCall call) async {
     final args = call.arguments as Map<dynamic, dynamic>;
     final id = args['id'] as String;
+    if (call.method == 'screenClosed') {
+      displays.markInteractiveWindow(id, false);
+      await displays.cancelGesture();
+      return null;
+    }
+    if (call.method == 'screenState') {
+      displays.markInteractiveWindow(id, true);
+    }
     final monitor = displays.monitors
         .where((entry) => entry.id == id && !entry.primary)
         .firstOrNull;
