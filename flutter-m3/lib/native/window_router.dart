@@ -366,4 +366,6 @@ class Win32WindowRouteBackend implements WindowRouteBackend {
       return _setPos(window.handle, 0, x, y, width, height, flags) != 0;
     } catch (_) {
       return false;
-    }}
+    }
+  }
+}
