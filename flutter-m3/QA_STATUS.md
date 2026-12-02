@@ -1,3 +1,26 @@
+# QA：v0.6.1 鼠标拖动 / 新旧窗口判定 / 截图卡顿（2026-12-02）
+
+| 验收维度 | 状态 | 证据/限制 |
+|---|---|---|
+| 旧窗口只在启动时处理一次 | SOURCE UPDATED + TEST ADDED | PID + HWND 路由历史在隐藏/恢复期间保留 |
+| 托盘旧进程恢复不当作新程序 | SOURCE UPDATED + TEST ADDED | K32EnumProcesses 快照包括初始无可见 HWND 的 PID；进程重建新 HWND 不自动搬迁 |
+| 真正新进程进入 HDMI | SOURCE UPDATED + TEST ADDED | 后台 WindowRouter 首次看到新 PID 的可见 HWND 才移向扩展 |
+| 物理 Windows 光标不会在虚拟拖拽时跳屏 | SOURCE ADDED / WIN32 NOT TESTED | 默认 WindowFromPoint + ScreenToClient + PostMessageW，避免 SetCursorPos |
+| 传统输入兼容模式 | SOURCE UPDATED / NOT TESTED | Ctrl+Shift+M 切换到原 SendInput 模式（会移动共享光标） |
+| 普通鼠标按键与滚轮映射 | TEST ADDED / NOT RUN | win32_message_mouse_test.dart 验证 L/R/M 与负坐标 LPARAM |
+| 拖动期间丢失 PointerUp 的保护 | SOURCE UPDATED / NOT TESTED | 预览 MouseRegion.onExit、PointerCancel、Esc、关闭、看门狗 |
+| 首页 3FPS、独立窗口 GDI10/DXGI 配置 FPS | SOURCE UPDATED / TEST ADDED | CaptureWorker.effectiveCaptureFps；实际值受 ACK 与帧时长影响 |
+| 活动操作窗抑制首页重复图像解码 | SOURCE UPDATED / NOT TESTED | screenState 心跳标识、主窗跳过 GPU 解码；关闭后恢复 |
+| 性能日志 | SOURCE UPDATED / NOT TESTED | %LOCALAPPDATA%\DualScreenStudio\capture-performance.log 每10秒 sent_fps/capture_avg_ms/ack_blocked |
+| Flutter analyze、flutter test | NOT RUN HERE | 需要 Windows Flutter 工具链；请勿将源码检查标为 PASS |
+| Rust DXGI 真实构建/实际是否启用 | NOT VERIFIED | 以 build 输出 RUST_DXGI_DLL_INCLUDED 及 capture-backend.log 为准 |
+| MobaXterm、新开/旧软件、拖动、30分钟稳定性 | NOT VERIFIED | 需要本机实测、尤其目标软件是否处理虚拟 WM_MOUSE 消息 |
+| 原 PR #1 M3 侧栏/卡片/字体/玻璃按钮布局 | PRESERVED | 不修改 dashboard、theme、device card 等原文件 |
+
+**兼容性限制**：Windows 用户态并不能提供两支完全独立的物理鼠标；部分 Raw Input、游戏、提升权限、需真实鼠标焦点/位置的应用会忽略 PostMessage，需切换兼容模式；兼容模式仍有真实光标跳屏和拖拽失焦风险。仅靠 GDI + Flutter 原始 BGRA 画面传输并不保证 60 FPS 或原生桌面延迟。
+
+---
+
 # QA：v0.6.0 三项用户故障修复（2026-12-02）
 
 | 故障/验收项目 | 当前状态 | 证据与未解决边界 |
