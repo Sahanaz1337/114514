@@ -15,6 +15,7 @@ class DisplayController extends DisplayModel {
   Win32Api? _win;
   CaptureWorker? _worker;
   WindowRouter? _windowRouter;
+  bool _windowRoutingEnabled = true;
   StreamSubscription<CaptureEvent>? _events;
   Timer? _screenPoll;
   final Map<String, ui.Image> _frames = {};
@@ -67,6 +68,8 @@ class DisplayController extends DisplayModel {
   @override
   bool get liveCaptureEnabled => _liveCaptureEnabled;
   @override
+  bool get windowRoutingEnabled => _windowRoutingEnabled && _windowRouter != null;
+  @override
   String? get startupError => _startupError;
   bool get supported => Platform.isWindows;
   @override
@@ -96,6 +99,7 @@ class DisplayController extends DisplayModel {
       } catch (e) {
         _windowRouter?.dispose();
         _windowRouter = null;
+        _windowRoutingEnabled = false;
         debugPrint('Windows window routing unavailable: $e');
       }
       _worker = CaptureWorker();
@@ -264,6 +268,31 @@ class DisplayController extends DisplayModel {
     if (next == _fps) return;
     _fps = next;
     _configureCapture();
+    notifyListeners();
+  }
+
+  @override
+  void setWindowRoutingEnabled(bool enabled) {
+    if (_closed || _windowRoutingEnabled == enabled) return;
+    if (!enabled) {
+      _windowRouter?.dispose();
+      _windowRouter = null;
+      _windowRoutingEnabled = false;
+    } else {
+      final api = _win;
+      if (api == null) return;
+      try {
+        _windowRouter = WindowRouter(
+          Win32WindowRouteBackend(api), () => _monitors,
+        )..start();
+        _windowRoutingEnabled = true;
+      } catch (e) {
+        _windowRouter?.dispose();
+        _windowRouter = null;
+        _windowRoutingEnabled = false;
+        debugPrint('Cannot resume window routing: $e');
+      }
+    }
     notifyListeners();
   }
 
