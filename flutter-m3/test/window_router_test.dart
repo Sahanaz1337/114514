@@ -19,6 +19,11 @@ class FakeWindowBackend implements WindowRouteBackend {
   @override
   int? get foregroundWindow => activeHwnd;
 
+  @override
+  void dispose() {
+    // No native resources in the fake backend.
+  }
+
   final entries = <int, RouteWindow>{};
   final moves = <(int, String)>[];
   bool allowMove = true;
