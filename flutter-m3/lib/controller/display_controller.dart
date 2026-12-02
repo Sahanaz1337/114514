@@ -359,6 +359,9 @@ class DisplayController extends DisplayModel {
     if (_closed || _liveCaptureEnabled == enabled) return;
     _liveCaptureEnabled = enabled;
     if (!enabled) {
+      // Capturing may be paused while a remote button is held. Release it
+      // even if the child-window "pointer up" never reaches the host.
+      unawaited(cancelGesture().catchError((Object _) {}));
       // Immediately stop the worker and release buffered preview images.
       // The normal desktop and Windows display settings remain untouched.
       final api = _win;
