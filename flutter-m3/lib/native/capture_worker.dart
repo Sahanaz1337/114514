@@ -4,6 +4,8 @@ import 'dart:typed_data';
 
 import '../core/monitor.dart';
 import 'frame_change_filter.dart';
+import 'capture_source.dart';
+import 'dxgi_capture.dart';
 import 'win32_api.dart';
 
 sealed class CaptureEvent {}
@@ -70,12 +72,14 @@ class CaptureWorker {
     _commands?.send(['ack', monitorId]);
   }
 
-  void configure(List<MonitorInfo> monitors, Set<String> paused, int fps) {
+  void configure(List<MonitorInfo> monitors, Set<String> paused, int fps,
+      {bool highQuality = true}) {
     _commands?.send([
       'config',
       monitors.map((e) => e.toMessage()).toList(),
       paused.toList(),
-      fps.clamp(2, 15),
+      fps.clamp(2, 20),
+      highQuality,
     ]);
   }
 
@@ -96,7 +100,9 @@ class CaptureWorker {
 void _captureWorkerEntry(SendPort toMain) {
   final commands = ReceivePort();
   final win = Win32Api();
-  final sessions = <String, Win32GdiCaptureSession>{};
+  final sessions = <String, CaptureSource>{};
+  final dxgiRetryAfter = <String, int>{};
+  var highQuality = true;
   final awaitingAck = <String>{};
   final changes = FrameChangeFilter();
   var displays = <MonitorInfo>[];
@@ -112,16 +118,32 @@ void _captureWorkerEntry(SendPort toMain) {
     sessions.clear();
   }
 
+  CaptureSource openSession(MonitorInfo monitor) {
+    if (highQuality) {
+      final now = DateTime.now().millisecondsSinceEpoch;
+      if (now >= (dxgiRetryAfter[monitor.id] ?? 0)) {
+        final dxgi = DxgiCaptureSession.tryOpen(monitor);
+        if (dxgi != null) return dxgi;
+        dxgiRetryAfter[monitor.id] = now + 15000;
+      }
+    }
+    return Win32GdiCaptureSession(win, monitor,
+      maxWidth: highQuality ? 1600 : 1280,
+      maxHeight: highQuality ? 900 : 720,
+    );
+  }
+
   void frameTick() {
     for (final m in displays) {
       if (pausedIds.contains(m.id) || awaitingAck.contains(m.id)) continue;
       try {
         final session = sessions.putIfAbsent(m.id,
-            () => Win32GdiCaptureSession(win, m));
+            () => openSession(m));
         // TransferableTypedData copies immediately. Reading directly from
         // the live DIB avoids a redundant 1-2 MiB heap allocation per frame.
         final bgra = session.capture(copyPixels: false);
-        if (!changes.shouldSend(
+        if (bgra == null) continue; // DXGI: no changed desktop image.
+        if (session is! DxgiCaptureSession && !changes.shouldSend(
           m.id,
           bgra,
           session.width,
@@ -144,6 +166,12 @@ void _captureWorkerEntry(SendPort toMain) {
         }
         awaitingAck.remove(m.id);
         changes.forget(m.id);
+        if (session is DxgiCaptureSession) {
+          // AccessLost / D3D device failures should fall back to compatible
+          // GDI for a while instead of continually restarting the GPU.
+          dxgiRetryAfter[m.id] =
+              DateTime.now().millisecondsSinceEpoch + 15000;
+        }
         sessions.remove(m.id)?.dispose();
       }
     }
@@ -156,6 +184,7 @@ void _captureWorkerEntry(SendPort toMain) {
       disposeSessions();
       awaitingAck.clear();
       changes.clear();
+      dxgiRetryAfter.clear();
       commands.close();
       return;
     }
@@ -178,16 +207,22 @@ void _captureWorkerEntry(SendPort toMain) {
       );
     }).toList();
     final nextPaused = (message[2] as List).cast<String>().toSet();
+    final nextQuality = message.length >= 5
+        ? message[4] as bool
+        : true;
+    final qualityChanged = nextQuality != highQuality;
+    highQuality = nextQuality;
     final nextById = {for (final m in nextDisplays) m.id: m};
     final currentById = {for (final m in displays) m.id: m};
     // Hot-plug and pause changes invalidate only the affected DIB sessions.
     // The old worker destroyed all sessions on every UI configuration event,
     // which could cause a visible blank interval after a monitor poll.
     for (final id in sessions.keys.toList()) {
-      if (nextPaused.contains(id) || nextById[id] == null ||
+      if (qualityChanged || nextPaused.contains(id) || nextById[id] == null ||
           currentById[id] != nextById[id]) {
         sessions.remove(id)?.dispose();
         changes.forget(id);
+        dxgiRetryAfter.remove(id);
       }
     }
     // Discard ack debt for displays no longer being captured.
@@ -195,7 +230,7 @@ void _captureWorkerEntry(SendPort toMain) {
         !nextById.containsKey(id) || currentById[id] != nextById[id]);
     displays = nextDisplays;
     pausedIds = nextPaused;
-    final fps = (message[3] as int).clamp(2, 15);
+    final fps = (message[3] as int).clamp(2, 20);
     if (ticker == null || activeFps != fps) {
       ticker?.cancel();
       activeFps = fps;
