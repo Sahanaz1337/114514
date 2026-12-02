@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/gestures.dart';
@@ -13,6 +14,11 @@ class MonitorSurface extends StatefulWidget {
     required this.enabled,
     required this.onAction,
     required this.onScroll,
+    this.onPress,
+    this.onDrag,
+    this.onRelease,
+    this.onCancel,
+    this.onKeepAlive,
     required this.child,
   });
 
@@ -20,6 +26,13 @@ class MonitorSurface extends StatefulWidget {
   final bool enabled;
   final void Function(List<DesktopPoint>, int) onAction;
   final void Function(DesktopPoint, double) onScroll;
+  // A stream of real mouse press/move/release; null retains the older
+  // replay behavior for other callers and layout/widget regression tests.
+  final void Function(DesktopPoint, int)? onPress;
+  final void Function(DesktopPoint)? onDrag;
+  final void Function(DesktopPoint)? onRelease;
+  final VoidCallback? onCancel;
+  final VoidCallback? onKeepAlive;
   final Widget child;
 
   @override
@@ -35,6 +48,13 @@ class _MonitorSurfaceState extends State<MonitorSurface> {
   int? _pointerId;
   int _pressedButtons = 0;
   Size _lastSize = Size.zero;
+  Timer? _holdTimer;
+  DesktopPoint? _lastRemotePoint;
+  int _lastDragSentAt = 0;
+  bool get _streaming =>
+      widget.onPress != null &&
+      widget.onDrag != null &&
+      widget.onRelease != null;
 
   DesktopPoint? _point(Offset offset) => previewToDesktop(
         monitor: widget.monitor,
@@ -51,7 +71,20 @@ class _MonitorSurfaceState extends State<MonitorSurface> {
   }
 
   @override
+  void didUpdateWidget(covariant MonitorSurface oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!widget.enabled && oldWidget.enabled && _pointerId != null) {
+      widget.onCancel?.call();
+      _clearDrag();
+    }
+  }
+
+  @override
   void dispose() {
+    _holdTimer?.cancel();
+    if (_pointerId != null && _streaming) {
+      widget.onCancel?.call();
+    }
     _virtualCursor.dispose();
     super.dispose();
   }
@@ -63,6 +96,17 @@ class _MonitorSurfaceState extends State<MonitorSurface> {
     if (pt == null) return;
     _pointerId = event.pointer;
     _pressedButtons = event.buttons;
+    if (_streaming) {
+      _lastRemotePoint = pt;
+      _lastDragSentAt = 0;
+      widget.onPress!(pt, event.buttons);
+      widget.onKeepAlive?.call();
+      _holdTimer?.cancel();
+      _holdTimer = Timer.periodic(const Duration(milliseconds: 250), (_) {
+        widget.onKeepAlive?.call();
+      });
+      return;
+    }
     setState(() {
       _dragPath
         ..clear()
@@ -77,6 +121,16 @@ class _MonitorSurfaceState extends State<MonitorSurface> {
     _trackVirtualCursor(event.localPosition);
     if (!widget.enabled || event.pointer != _pointerId) return;
     final pt = _point(event.localPosition);
+    if (_streaming) {
+      if (pt == null) return;
+      _lastRemotePoint = pt;
+      final now = DateTime.now().millisecondsSinceEpoch;
+      if (now - _lastDragSentAt >= 25) {
+        _lastDragSentAt = now;
+        widget.onDrag!(pt);
+      }
+      return;
+    }
     if (pt == null || _dragPath.isEmpty) return;
     final last = _dragPath.last;
     if ((pt.x - last.x).abs() + (pt.y - last.y).abs() < 6) return;
@@ -93,10 +147,19 @@ class _MonitorSurfaceState extends State<MonitorSurface> {
   void _pointerUp(PointerUpEvent event) {
     _trackVirtualCursor(event.localPosition);
     if (event.pointer != _pointerId) return;
-    final end = _point(event.localPosition);
+    final end = _point(event.localPosition) ?? _lastRemotePoint;
+    final isStreaming = _streaming;
     final points = List<DesktopPoint>.of(_dragPath);
     final buttons = _pressedButtons;
     _clearDrag();
+    if (isStreaming) {
+      if (end != null) {
+        widget.onRelease!(end);
+      } else {
+        widget.onCancel?.call();
+      }
+      return;
+    }
     if (!widget.enabled || points.isEmpty || end == null) return;
     final dx = end.x - points.first.x;
     final dy = end.y - points.first.y;
@@ -109,8 +172,16 @@ class _MonitorSurfaceState extends State<MonitorSurface> {
   }
 
   void _clearDrag() {
+    _holdTimer?.cancel();
+    _holdTimer = null;
     _pointerId = null;
     _pressedButtons = 0;
+    _lastRemotePoint = null;
+    if (_streaming) {
+      _dragPath.clear();
+      _dragVisual.clear();
+      return;
+    }
     if (!mounted) return;
     setState(() {
       _dragPath.clear();
@@ -143,7 +214,10 @@ class _MonitorSurfaceState extends State<MonitorSurface> {
               onPointerMove: _pointerMove,
               onPointerUp: _pointerUp,
               onPointerCancel: (event) {
-                if (event.pointer == _pointerId) _clearDrag();
+                if (event.pointer == _pointerId) {
+                  widget.onCancel?.call();
+                  _clearDrag();
+                }
               },
               onPointerSignal: _scroll,
               child: Stack(
