@@ -49,7 +49,8 @@ class DisplayController extends DisplayModel {
   bool _affinityAccepted = false;
   String? _startupError;
   // The previous 4 FPS default was visibly laggy; safe capture stays opt-in.
-  int _fps = 8;
+  int _fps = 16;
+  bool _highQuality = true;
   PreviewLayout _layout = PreviewLayout.overview;
   // Windows exposes one shared cursor. Queue gestures so a second click cannot
   // interleave with a previous delayed cursor restoration / drag replay.
@@ -85,6 +86,8 @@ class DisplayController extends DisplayModel {
   bool get supported => Platform.isWindows;
   @override
   int get fps => _fps;
+  @override
+  bool get highQuality => _highQuality;
   @override
   PreviewLayout get layout => _layout;
 
@@ -223,7 +226,9 @@ class DisplayController extends DisplayModel {
     }
   }
 
-  void _configureCapture() => _worker?.configure(_monitors, pausedIds, _fps);
+  void _configureCapture() => _worker?.configure(
+        _monitors, pausedIds, _fps, highQuality: _highQuality,
+      );
 
   void _onCaptureEvent(CaptureEvent event) {
     if (_closed || !_liveCaptureEnabled) {
@@ -319,9 +324,17 @@ class DisplayController extends DisplayModel {
 
   @override
   void changeFps(int value) {
-    final next = value.clamp(2, 15);
+    final next = value.clamp(2, 20);
     if (next == _fps) return;
     _fps = next;
+    _configureCapture();
+    notifyListeners();
+  }
+
+  @override
+  void setHighQuality(bool enabled) {
+    if (_highQuality == enabled) return;
+    _highQuality = enabled;
     _configureCapture();
     notifyListeners();
   }
