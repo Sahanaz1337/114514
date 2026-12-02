@@ -1,12 +1,16 @@
-# v0.5.2 — Windows 黑屏安全预览修复（未实机验收）
+# v0.5.2 — 保留 PR #1 原始 M3 布局的黑屏防护版
 
-本分支基于新 UI PR #1 和此前的窗口测试修复。在 Windows 上默认只展示 **Material 3 UI 与真实显示器列表**，不会自动启动实时屏幕截图。确认界面稳定后，点击 **启动实时画面** 才开始捕获；可用 **暂停实时画面** 随时停止。暂时移除了第三方 GPU 玻璃着色器，改为原生 Material 3 按钮；独立窗口已加入帧传输超时、大小校验与安全释放。
+**布局未改：** UI 主界面完全恢复 PR #1 的 `dashboard.dart`，包括可折叠侧栏、设备/收藏导航、搜索、网格卡片、玻璃收藏按钮和窗口最小化/最大化/关闭控件。Material 3 配色、排版与卡片位置均保留，玻璃效果依赖也已恢复。
 
-Windows PowerShell 5.1 构建：`.\build-and-run-m3.cmd`（运行的是 Flutter M3，不是 Rust 旧版）。
+为了在不增加任何工具栏按钮的情况下排查长时间运行黑屏，Windows 默认关闭实时捕获（仅显示真实设备与原来的 UI）。**聚焦主窗口后按 Ctrl + Shift + L 启动或暂停实时画面**。切换状态时会短暂显示提示条。独立窗口仍保留 200ms 有界轮询、3 秒超时、异常帧检查及图像安全释放。
 
-黑屏且无法关闭时，先按 `Ctrl+Alt+Delete` 进入任务管理器，结束 `DualScreenStudio_M3.exe`；或在 PowerShell 执行 `taskkill /F /IM DualScreenStudio_M3.exe`。不需要修改显卡驱动或注册表。
+```powershell
+.\build-and-run-m3.cmd
+```
 
-**当前状态**：源代码安全修复，尚未完成 Windows Flutter/MSVC 构建、长时间测试和物理 HDMI 双屏验证；不能保证彻底消除黑屏。
+程序退出或系统无法切换窗口时，先按 Ctrl+Alt+Delete 打开任务管理器并结束 `DualScreenStudio_M3.exe`；可用 PowerShell 时，也可执行 `taskkill /F /IM DualScreenStudio_M3.exe`。
+
+**兼容性说明：** 保留原玻璃着色器意味着其与特定 GPU 驱动的兼容性仍需 Windows 实机验证；本分支是黑屏防护和故障隔离方案，不保证已经消除所有 GPU 黑屏。Windows Flutter analyze/test、Release 构建和 HDMI 压力测试尚未在当前环境执行。
 
 ---
 
@@ -44,7 +48,7 @@ Flutter 发行物是**整个目录**：exe、`flutter_windows.dll`、`data` 等�
 - 大圆角预览卡片、Material 3 `ColorScheme`、深浅主题、`NavigationRail`、`SegmentedButton`。
 - 所有 15 种标准文字样式均加粗，中文默认尝试 `Microsoft YaHei UI`，标题 800–900，普通文本 700。字体轮廓以本机可用字体为准，未嵌入需要许可的 Google Sans。
 - 支持 Windows 枚举显示器（`EnumDisplayMonitors`），GDI 实时捕获与缩略图查看（2–15 FPS）、点击/右键/滚轮/拖拽（松开后回放）、负坐标和不同屏幕尺寸。
-- **默认安全 UI 模式（v0.5.2）**：只显示已连接设备，不自动截图；点击“启动实时画面”后才捕获扩展屏，主控制台所在屏幕依然暂停预览以避免套娃。
+- **默认安全 UI 模式（v0.5.2）**：只显示已连接设备，不自动截图；按 Ctrl+Shift+L 后才捕获扩展屏，主控制台所在屏幕依然暂停预览以避免套娃。
 - 自动刷新显示器列表；捕获缓冲仅在显示器移除/尺寸变化/暂停时重建，减少不必要的闪屏。连续输入操作排队执行，避免鼠标回位相互干扰。
 - 未识别到扩展屏时显示连接提示，不会模拟第二台屏幕。请在 Windows 自行按 `Win + P` 选择“扩展”。
 
