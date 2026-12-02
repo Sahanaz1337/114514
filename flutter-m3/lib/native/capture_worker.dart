@@ -73,6 +73,10 @@ class CaptureWorker {
     _commands?.send(['ack', monitorId]);
   }
 
+  void markInteractiveMonitor(String monitorId, bool active) {
+    _commands?.send(['priority', monitorId, active]);
+  }
+
   void configure(List<MonitorInfo> monitors, Set<String> paused, int fps,
       {bool highQuality = true}) {
     _commands?.send([
@@ -105,6 +109,8 @@ void _captureWorkerEntry(SendPort toMain) {
   final dxgiRetryAfter = <String, int>{};
   var highQuality = true;
   final awaitingAck = <String>{};
+  final lastCaptureMs = <String, int>{};
+  final interactiveUntilMs = <String, int>{};
   final changes = FrameChangeFilter();
   var displays = <MonitorInfo>[];
   var pausedIds = <String>{};
@@ -169,6 +175,20 @@ void _captureWorkerEntry(SendPort toMain) {
       try {
         final session = sessions.putIfAbsent(m.id,
             () => openSession(m));
+        final now = DateTime.now().millisecondsSinceEpoch;
+        final interactive = now < (interactiveUntilMs[m.id] ?? 0);
+        // The home page thumbnails decode at ~3Hz. Capturing 16 full-size
+        // frames for them only wastes memory and GPU/CPU bandwidth. GDI is
+        // capped at 10Hz even while interactive to avoid stalls.
+        final allowedFps = interactive
+            ? (session is DxgiCaptureSession ? activeFps : activeFps.clamp(2, 10))
+            : 3;
+        final interval = (1000 / allowedFps).ceil();
+        final last = lastCaptureMs[m.id] ?? 0;
+        if (now - last < interval) {
+          continue;
+        }
+        lastCaptureMs[m.id] = now;
         // TransferableTypedData copies immediately. Reading directly from
         // the live DIB avoids a redundant 1-2 MiB heap allocation per frame.
         final bgra = session.capture(copyPixels: false);
@@ -217,12 +237,27 @@ void _captureWorkerEntry(SendPort toMain) {
       awaitingAck.clear();
       changes.clear();
       dxgiRetryAfter.clear();
+      lastCaptureMs.clear();
+      interactiveUntilMs.clear();
       commands.close();
       return;
     }
     if (message[0] == 'ack') {
       if (message.length > 1 && message[1] is String) {
         awaitingAck.remove(message[1] as String);
+      }
+      return;
+    }
+    if (message[0] == 'priority') {
+      if (message.length == 3 &&
+          message[1] is String && message[2] is bool) {
+        final id = message[1] as String;
+        if (message[2] as bool) {
+          interactiveUntilMs[id] =
+              DateTime.now().millisecondsSinceEpoch + 3000;
+        } else {
+          interactiveUntilMs.remove(id);
+        }
       }
       return;
     }
@@ -255,6 +290,7 @@ void _captureWorkerEntry(SendPort toMain) {
         sessions.remove(id)?.dispose();
         changes.forget(id);
         dxgiRetryAfter.remove(id);
+        lastCaptureMs.remove(id);
       }
     }
     // Discard ack debt for displays no longer being captured.
