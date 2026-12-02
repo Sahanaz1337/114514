@@ -51,6 +51,7 @@ class DisplayController extends DisplayModel {
   // The previous 4 FPS default was visibly laggy; safe capture stays opt-in.
   int _fps = 16;
   bool _highQuality = true;
+  bool _virtualMessageInputEnabled = true;
   PreviewLayout _layout = PreviewLayout.overview;
   // Windows exposes one shared cursor. Queue gestures so a second click cannot
   // interleave with a previous delayed cursor restoration / drag replay.
@@ -88,6 +89,8 @@ class DisplayController extends DisplayModel {
   int get fps => _fps;
   @override
   bool get highQuality => _highQuality;
+  @override
+  bool get virtualMessageInputEnabled => _virtualMessageInputEnabled;
   @override
   PreviewLayout get layout => _layout;
 
@@ -328,6 +331,20 @@ class DisplayController extends DisplayModel {
     if (next == _fps) return;
     _fps = next;
     _configureCapture();
+    notifyListeners();
+  }
+
+  @override
+  void setVirtualMessageInputEnabled(bool enabled) {
+    if (_closed || _virtualMessageInputEnabled == enabled) return;
+    _virtualMessageInputEnabled = enabled;
+    final worker = _inputWorker;
+    if (worker != null) {
+      unawaited(_queueInput(() => worker.setVirtualMessageMode(enabled))
+          .catchError((Object e) {
+        debugPrint('Mouse input mode change failed: $e');
+      }));
+    }
     notifyListeners();
   }
 
