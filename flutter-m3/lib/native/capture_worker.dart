@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:isolate';
+import 'dart:io';
 import 'dart:typed_data';
 
 import '../core/monitor.dart';
@@ -118,21 +119,44 @@ void _captureWorkerEntry(SendPort toMain) {
     sessions.clear();
   }
 
+  void recordBackend(String monitorId, String backend, int width, int height) {
+    try {
+      final localAppData = Platform.environment['LOCALAPPDATA'];
+      if (localAppData == null || localAppData.isEmpty) return;
+      final path = File(
+        '$localAppData\\DualScreenStudio\\capture-backend.log',
+      );
+      path.parent.createSync(recursive: true);
+      path.writeAsStringSync(
+        '${DateTime.now().toIso8601String()} | $monitorId | '
+        '$backend | ${width}x$height\\n',
+        mode: FileMode.append,
+        flush: false,
+      );
+    } catch (_) {
+      // Diagnostics must not block capture or require administrator rights.
+    }
+  }
+
   CaptureSource openSession(MonitorInfo monitor) {
     if (highQuality) {
       final now = DateTime.now().millisecondsSinceEpoch;
       if (now >= (dxgiRetryAfter[monitor.id] ?? 0)) {
         final dxgi = DxgiCaptureSession.tryOpen(monitor);
         if (dxgi != null) {
+          recordBackend(monitor.id, 'RUST_DXGI', dxgi.width, dxgi.height);
           return dxgi;
         }
         dxgiRetryAfter[monitor.id] = now + 15000;
       }
     }
-    return Win32GdiCaptureSession(win, monitor,
+    final gdi = Win32GdiCaptureSession(win, monitor,
       maxWidth: highQuality ? 1600 : 1280,
       maxHeight: highQuality ? 900 : 720,
     );
+    recordBackend(monitor.id, highQuality ? 'GDI_FALLBACK' : 'GDI_BALANCED',
+        gdi.width, gdi.height);
+    return gdi;
   }
 
   void frameTick() {
