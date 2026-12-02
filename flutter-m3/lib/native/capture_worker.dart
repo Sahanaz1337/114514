@@ -116,7 +116,9 @@ void _captureWorkerEntry(SendPort toMain) {
       try {
         final session = sessions.putIfAbsent(m.id,
             () => Win32GdiCaptureSession(win, m));
-        final bgra = session.capture();
+        // TransferableTypedData copies immediately. Reading directly from
+        // the live DIB avoids a redundant 1-2 MiB heap allocation per frame.
+        final bgra = session.capture(copyPixels: false);
         awaitingAck.add(m.id);
         toMain.send([
           'frame', m.id, session.width, session.height,
