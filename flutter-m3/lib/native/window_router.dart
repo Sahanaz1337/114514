@@ -46,8 +46,9 @@ class WindowRouter {
 
   final WindowRouteBackend backend;
   final List<MonitorInfo> Function() monitors;
-  final _completed = <int>{};
-  final _attempts = <int, int>{};
+  // Stable (PID, HWND) histories survive minimize/restore and manual moves.
+  final _completed = <(int, int)>{};
+  final _attempts = <(int, int), int>{};
   final _startupHandles = <int>{};
   final _preexistingProcessIds = <int>{};
   final _lastOwnMoveTick = <int, int>{};
@@ -86,8 +87,6 @@ class WindowRouter {
       _tick++;
       final windows = backend.windows();
       final current = windows.map((w) => w.handle).toSet();
-      _completed.removeWhere((hwnd) => !current.contains(hwnd));
-      _attempts.removeWhere((hwnd, _) => !current.contains(hwnd));
       _lastOwnMoveTick.removeWhere((hwnd, _) => !current.contains(hwnd));
 
       var foreignMovesThisScan = 0;
@@ -104,8 +103,9 @@ class WindowRouter {
           }
           continue;
         }
+        final identity = (window.processId, window.handle);
         if (extension == null ||
-            _completed.contains(window.handle) ||
+            _completed.contains(identity) ||
             !window.eligible ||
             foreignMovesThisScan >= 3) {
           continue;
@@ -119,16 +119,16 @@ class WindowRouter {
         }
         // A new program which already opened on the extension is left alone.
         if (containsCenter(window.bounds, extension)) {
-          _completed.add(window.handle);
+          _completed.add(identity);
           continue;
         }
-        final tried = _attempts[window.handle] ?? 0;
+        final tried = _attempts[identity] ?? 0;
         if (tried >= 3) {
           // Don't continually fight the target application's own placement.
-          _completed.add(window.handle);
+          _completed.add(identity);
           continue;
         }
-        _attempts[window.handle] = tried + 1;
+        _attempts[identity] = tried + 1;
         // A queued SetWindowPos is not proof that the target actually moved;
         // verify destination on the next scan before marking complete.
         foreignMovesThisScan++;
