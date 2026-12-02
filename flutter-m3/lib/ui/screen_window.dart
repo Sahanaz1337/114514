@@ -38,9 +38,9 @@ class _ScreenWindowState extends State<ScreenWindow> {
   void initState() {
     super.initState();
     _refresh();
-    // Cap independent-window update requests at 8 Hz. No overlap; _polling
-    // rejects outstanding calls and the 3-second IPC timeout still applies.
-    _poll = Timer.periodic(const Duration(milliseconds: 125), (_) => _refresh());
+    // Render fresh native/GDI frames at up to ~12.5 Hz. _polling prevents
+    // overlapping IPC and the 3-second timeout still applies.
+    _poll = Timer.periodic(const Duration(milliseconds: 80), (_) => _refresh());
   }
 
   Future<void> _refresh() async {
