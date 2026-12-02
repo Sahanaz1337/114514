@@ -106,7 +106,8 @@ class _MaterialDualScreenAppState extends State<MaterialDualScreenApp> {
   bool _handleSafetyShortcut(KeyEvent event) {
     if (event is! KeyDownEvent ||
         (event.logicalKey != LogicalKeyboardKey.keyL &&
-            event.logicalKey != LogicalKeyboardKey.keyR)) {
+            event.logicalKey != LogicalKeyboardKey.keyR &&
+            event.logicalKey != LogicalKeyboardKey.keyQ)) {
       return false;
     }
     final keyboard = HardwareKeyboard.instance;
@@ -114,9 +115,16 @@ class _MaterialDualScreenAppState extends State<MaterialDualScreenApp> {
       return false;
     }
     final isRouting = event.logicalKey == LogicalKeyboardKey.keyR;
+    final isQuality = event.logicalKey == LogicalKeyboardKey.keyQ;
     final bool enabled;
     final String message;
-    if (isRouting) {
+    if (isQuality) {
+      widget.displays.setHighQuality(!widget.displays.highQuality);
+      enabled = widget.displays.highQuality;
+      message = enabled
+          ? '高清模式：优先 Rust DXGI，失败时使用 GDI'
+          : '流畅模式：GDI 低分辨率';
+    } else if (isRouting) {
       if (!Platform.isWindows) return false;
       widget.displays.setWindowRoutingEnabled(
         !widget.displays.windowRoutingEnabled,
