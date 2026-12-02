@@ -129,7 +129,7 @@ void _captureWorkerEntry(SendPort toMain) {
       path.parent.createSync(recursive: true);
       path.writeAsStringSync(
         '${DateTime.now().toIso8601String()} | $monitorId | '
-        '$backend | ${width}x$height\\n',
+        '$backend | ${width}x$height${String.fromCharCode(10)}',
         mode: FileMode.append,
         flush: false,
       );
