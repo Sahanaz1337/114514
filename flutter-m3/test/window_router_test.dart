@@ -24,6 +24,14 @@ class FakeWindowBackend implements WindowRouteBackend {
     // No native resources in the fake backend.
   }
 
+  // Includes preexisting minimized/tray programs without visible HWNDs.
+  final runningPids = <int>{};
+  @override
+  Set<int> existingProcessIds() => {
+    ...runningPids,
+    ...entries.values.map((w) => w.processId),
+  };
+
   final entries = <int, RouteWindow>{};
   final moves = <(int, String)>[];
   bool allowMove = true;
@@ -178,6 +186,41 @@ void main() {
     expect(fake.moves.length, 6);
     router.scan();
     expect(fake.moves.length, 7);
+  });
+
+  test('Re-showing an older HWND never re-routes it after manual move', () {
+    final fake = FakeWindowBackend()
+      ..add(10, 42, const DesktopRect(80, 80, 900, 680))
+      ..add(20, 200, const DesktopRect(90, 90, 880, 690));
+    final router = WindowRouter(fake, () => [primary, secondary])..start();
+    addTearDown(router.dispose);
+    expect(fake.moves, [(20, 'HDMI')]);
+    router.scan(); // Confirm placement and persist the handled identity.
+    fake.add(20, 200, const DesktopRect(200, 200, 880, 780));
+    router.scan();
+    expect(fake.moves, [(20, 'HDMI')]);
+  });
+
+  test('Old hidden tray process stays in place when first recalled', () {
+    final fake = FakeWindowBackend()..runningPids.add(777);
+    final router = WindowRouter(fake, () => [primary, secondary])..start();
+    addTearDown(router.dispose);
+    fake.add(20, 777, const DesktopRect(100, 100, 900, 700));
+    router.scan();
+    expect(fake.moves, isEmpty);
+  });
+
+  test('New process moves once; re-created HWND is not a new launch', () {
+    final fake = FakeWindowBackend();
+    final router = WindowRouter(fake, () => [primary, secondary])..start();
+    addTearDown(router.dispose);
+    fake.add(20, 888, const DesktopRect(100, 100, 900, 700));
+    router.scan();
+    expect(fake.moves, [(20, 'HDMI')]);
+    fake.entries.remove(20);
+    fake.add(30, 888, const DesktopRect(200, 200, 1000, 800));
+    router.scan();
+    expect(fake.moves, [(20, 'HDMI')]);
   });
 
   test('Failed own-window moves are retried with a bounded backoff', () {
