@@ -105,20 +105,36 @@ class _MaterialDualScreenAppState extends State<MaterialDualScreenApp> {
 
   bool _handleSafetyShortcut(KeyEvent event) {
     if (event is! KeyDownEvent ||
-        event.logicalKey != LogicalKeyboardKey.keyL) {
+        (event.logicalKey != LogicalKeyboardKey.keyL &&
+            event.logicalKey != LogicalKeyboardKey.keyR)) {
       return false;
     }
     final keyboard = HardwareKeyboard.instance;
     if (!keyboard.isControlPressed || !keyboard.isShiftPressed) {
       return false;
     }
-    final enabled = !widget.displays.liveCaptureEnabled;
-    widget.displays.setLiveCaptureEnabled(enabled);
+    final isRouting = event.logicalKey == LogicalKeyboardKey.keyR;
+    final bool enabled;
+    final String message;
+    if (isRouting) {
+      if (!Platform.isWindows) return false;
+      widget.displays.setWindowRoutingEnabled(
+        !widget.displays.windowRoutingEnabled,
+      );
+      enabled = widget.displays.windowRoutingEnabled;
+      message = enabled ? '自动窗口路由已开启' : '自动窗口路由已暂停';
+    } else {
+      widget.displays.setLiveCaptureEnabled(
+        !widget.displays.liveCaptureEnabled,
+      );
+      enabled = widget.displays.liveCaptureEnabled;
+      message = enabled ? '实时画面已开启' : '实时画面已暂停';
+    }
     final messenger = _snackbarKey.currentState;
     messenger?.hideCurrentSnackBar();
     messenger?.showSnackBar(
       SnackBar(
-        content: Text(enabled ? '实时画面已开启' : '实时画面已暂停'),
+        content: Text(message),
         duration: const Duration(seconds: 2),
       ),
     );
