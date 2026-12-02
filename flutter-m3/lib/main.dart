@@ -107,7 +107,8 @@ class _MaterialDualScreenAppState extends State<MaterialDualScreenApp> {
     if (event is! KeyDownEvent ||
         (event.logicalKey != LogicalKeyboardKey.keyL &&
             event.logicalKey != LogicalKeyboardKey.keyR &&
-            event.logicalKey != LogicalKeyboardKey.keyQ)) {
+            event.logicalKey != LogicalKeyboardKey.keyQ &&
+            event.logicalKey != LogicalKeyboardKey.keyM)) {
       return false;
     }
     final keyboard = HardwareKeyboard.instance;
@@ -116,9 +117,18 @@ class _MaterialDualScreenAppState extends State<MaterialDualScreenApp> {
     }
     final isRouting = event.logicalKey == LogicalKeyboardKey.keyR;
     final isQuality = event.logicalKey == LogicalKeyboardKey.keyQ;
+    final isMouseMode = event.logicalKey == LogicalKeyboardKey.keyM;
     final bool enabled;
     final String message;
-    if (isQuality) {
+    if (isMouseMode) {
+      widget.displays.setVirtualMessageInputEnabled(
+        !widget.displays.virtualMessageInputEnabled,
+      );
+      enabled = widget.displays.virtualMessageInputEnabled;
+      message = enabled
+          ? '虚拟输入：主屏指针不再跳往扩展屏（部分应用可能不响应）'
+          : '兼容输入：使用 Windows 共享光标（可能中断拖拽）';
+    } else if (isQuality) {
       widget.displays.setHighQuality(!widget.displays.highQuality);
       enabled = widget.displays.highQuality;
       message = enabled
