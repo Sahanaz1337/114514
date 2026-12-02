@@ -123,7 +123,9 @@ void _captureWorkerEntry(SendPort toMain) {
       final now = DateTime.now().millisecondsSinceEpoch;
       if (now >= (dxgiRetryAfter[monitor.id] ?? 0)) {
         final dxgi = DxgiCaptureSession.tryOpen(monitor);
-        if (dxgi != null) return dxgi;
+        if (dxgi != null) {
+          return dxgi;
+        }
         dxgiRetryAfter[monitor.id] = now + 15000;
       }
     }
@@ -135,14 +137,18 @@ void _captureWorkerEntry(SendPort toMain) {
 
   void frameTick() {
     for (final m in displays) {
-      if (pausedIds.contains(m.id) || awaitingAck.contains(m.id)) continue;
+      if (pausedIds.contains(m.id) || awaitingAck.contains(m.id)) {
+        continue;
+      }
       try {
         final session = sessions.putIfAbsent(m.id,
             () => openSession(m));
         // TransferableTypedData copies immediately. Reading directly from
         // the live DIB avoids a redundant 1-2 MiB heap allocation per frame.
         final bgra = session.capture(copyPixels: false);
-        if (bgra == null) continue; // DXGI: no changed desktop image.
+        if (bgra == null) {
+          continue; // DXGI: no changed desktop image.
+        }
         if (session is! DxgiCaptureSession && !changes.shouldSend(
           m.id,
           bgra,
