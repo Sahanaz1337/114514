@@ -1,0 +1,132 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:m3_dual_screen/core/monitor.dart';
+import 'package:m3_dual_screen/native/window_router.dart';
+
+const primary = MonitorInfo(
+  id: 'PRIMARY', left: 0, top: 0, width: 1920, height: 1080,
+  primary: true,
+);
+const secondary = MonitorInfo(
+  id: 'HDMI', left: -2560, top: -180, width: 2560, height: 1440,
+  primary: false,
+);
+
+class FakeWindowBackend implements WindowRouteBackend {
+  @override
+  int get selfPid => 42;
+
+  final entries = <int, RouteWindow>{};
+  final moves = <(int, String)>[];
+  bool allowMove = true;
+
+  void add(int hwnd, int pid, DesktopRect rect, {bool eligible = true}) {
+    entries[hwnd] = RouteWindow(
+      handle: hwnd, processId: pid, bounds: rect, eligible: eligible,
+    );
+  }
+
+  @override
+  List<RouteWindow> windows() => entries.values.toList();
+
+  @override
+  bool move(RouteWindow window, MonitorInfo destination) {
+    moves.add((window.handle, destination.id));
+    if (!allowMove) return false;
+    final w = window.bounds.right - window.bounds.left;
+    final h = window.bounds.bottom - window.bounds.top;
+    final x = destination.left + (destination.width - w) ~/ 2;
+    final y = destination.top + (destination.height - h) ~/ 2;
+    entries[window.handle] = RouteWindow(
+      handle: window.handle,
+      processId: window.processId,
+      bounds: DesktopRect(x, y, x + w, y + h),
+      eligible: window.eligible,
+    );
+    return true;
+  }
+}
+
+void main() {
+  test('Existing apps stay put; new app goes to the HDMI extension', () {
+    final fake = FakeWindowBackend()
+      ..add(1, 42, const DesktopRect(100, 100, 880, 700))
+      ..add(2, 200, const DesktopRect(200, 200, 900, 800));
+    final router = WindowRouter(fake, () => [primary, secondary])..start();
+    addTearDown(router.dispose);
+
+    expect(fake.moves, isEmpty);
+    fake.add(3, 300, const DesktopRect(250, 220, 1100, 850));
+    router.scan();
+    expect(fake.moves, [(3, 'HDMI')]);
+    expect(
+      WindowRouter.containsCenter(fake.entries[3]!.bounds, secondary), isTrue,
+    );
+    expect(
+      WindowRouter.containsCenter(fake.entries[2]!.bounds, primary), isTrue,
+    );
+  });
+
+  test('Every own window is pushed back to the primary monitor', () {
+    final fake = FakeWindowBackend()
+      ..add(10, 42, const DesktopRect(-2400, 0, -1600, 600));
+    final router = WindowRouter(fake, () => [primary, secondary])..start();
+    addTearDown(router.dispose);
+
+    expect(fake.moves, [(10, 'PRIMARY')]);
+    fake.add(11, 42, const DesktopRect(-2100, -80, -1200, 520));
+    router.scan();
+    expect(fake.moves, [(10, 'PRIMARY'), (11, 'PRIMARY')]);
+    expect(WindowRouter.withinPrimary(fake.entries[11]!.bounds, primary),
+        isTrue);
+  });
+
+  test('Minimized/tool/dialog windows are ignored via eligibility filter', () {
+    final fake = FakeWindowBackend();
+    final router = WindowRouter(fake, () => [primary, secondary])..start();
+    addTearDown(router.dispose);
+
+    fake.add(21, 210, const DesktopRect(50, 60, 700, 500),
+        eligible: false);
+    fake.add(22, 220, const DesktopRect(-2500, -100, -1900, 500));
+    router.scan();
+    expect(fake.moves, isEmpty);
+  });
+
+  test('With one monitor, no foreign window is relocated', () {
+    final fake = FakeWindowBackend();
+    var screens = [primary];
+    final router = WindowRouter(fake, () => screens)..start();
+    addTearDown(router.dispose);
+    fake.add(31, 300, const DesktopRect(50, 50, 600, 500));
+    router.scan();
+    expect(fake.moves, isEmpty);
+
+    screens = [primary, secondary];
+    router.scan();
+    expect(fake.moves, [(31, 'HDMI')]);
+  });
+
+  test('Do not fight programs that reject three positioning attempts', () {
+    final fake = FakeWindowBackend()..allowMove = false;
+    final router = WindowRouter(fake, () => [primary, secondary])..start();
+    addTearDown(router.dispose);
+    fake.add(32, 300, const DesktopRect(20, 40, 800, 500));
+    for (var i = 0; i < 6; i++) {
+      router.scan();
+    }
+    expect(fake.moves, [(32, 'HDMI'), (32, 'HDMI'), (32, 'HDMI')]);
+  });
+
+  test('Containment permits native maximized window borders only', () {
+    expect(
+      WindowRouter.withinPrimary(
+        const DesktopRect(-8, -8, 1928, 1088), primary, margin: 12,
+      ), isTrue,
+    );
+    expect(
+      WindowRouter.withinPrimary(
+        const DesktopRect(900, 100, 2100, 900), primary, margin: 12,
+      ), isFalse,
+    );
+  });
+}
