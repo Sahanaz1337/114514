@@ -34,6 +34,8 @@ abstract class DisplayModel extends ChangeNotifier {
 
   ui.Image? frameFor(String id);
   ScreenFrame? captureFrameFor(String id) => null;
+  // A separate interactive child should own frame decoding while it is open.
+  void markInteractiveWindow(String monitorId, bool active) {}
   String? issueFor(String id);
   Future<void> start();
   void chooseMonitor(String id);
