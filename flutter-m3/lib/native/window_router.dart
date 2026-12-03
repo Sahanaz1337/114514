@@ -61,10 +61,12 @@ class WindowRouter {
   /// Move ordinary windows that were already visible ONCE at startup.
   /// After that, re-showing/recreating a window of a preexisting process must
   /// not be interpreted as a newly started application.
-  void start() {
+  void start({bool routeExisting = true}) {
     if (_timer != null) return;
     final initiallyVisible = backend.windows();
-    _routableHandles.addAll(initiallyVisible.map((w) => w.handle));
+    if (routeExisting) {
+      _routableHandles.addAll(initiallyVisible.map((w) => w.handle));
+    }
     _seenProcessIds.addAll(backend.existingProcessIds());
     _seenProcessIds.addAll(initiallyVisible.map((w) => w.processId));
     _initialized = true;
