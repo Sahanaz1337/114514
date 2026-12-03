@@ -4,6 +4,7 @@
 // injection, services, display-configuration changes, or drivers.
 import 'dart:async';
 import 'dart:isolate';
+import 'dart:io';
 
 import '../core/monitor.dart';
 import 'native_window_router.dart';
@@ -118,6 +119,23 @@ void _windowRouterIsolate(SendPort output) {
 
   Timer? ticker;
   var polling = false;
+  var lastLog = 0;
+
+  void recordNativeRouter(String message) {
+    try {
+      final root = Platform.environment['LOCALAPPDATA'];
+      if (root == null || root.isEmpty) return;
+      final file = File('$root\\DualScreenStudio\\native-router.log');
+      file.parent.createSync(recursive: true);
+      file.writeAsStringSync(
+        '${DateTime.now().toIso8601String()} | $message'
+        '${String.fromCharCode(10)}',
+        mode: FileMode.append,
+      );
+    } catch (_) {
+      // Diagnostics must never interrupt moving or rendering windows.
+    }
+  }
 
   void tick() {
     if (polling) return;
@@ -128,8 +146,22 @@ void _windowRouterIsolate(SendPort output) {
     try {
       // Rust uses immutable PROCESS CREATION TIME, not activation/HWND birth.
       // Old MobaXterm/tray apps and old windows never become "new" after recall.
-      router.poll(primary, extension);
+      final count = router.poll(primary, extension);
+      final now = DateTime.now().millisecondsSinceEpoch;
+      if (count > 0 || now - lastLog > 10000) {
+        lastLog = now;
+        final stats = router.stats();
+        if (stats != null) {
+          recordNativeRouter(
+            'RUST_CORE | old_pid_skipped=${stats.oldSkipped} | '
+            'new_windows_moved=${stats.newMoved} | '
+            'own_windows_recovered=${stats.ownRecovered} | '
+            'unqueryable_pid=${stats.unqueryable}',
+          );
+        }
+      }
     } catch (e) {
+      recordNativeRouter('ROUTER_ERROR | $e');
       output.send(['poll_error', e.toString()]);
     } finally {
       polling = false;
