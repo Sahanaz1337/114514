@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:m3_dual_screen/core/monitor.dart';
 import 'package:m3_dual_screen/native/win32_message_mouse.dart';
 
 void main() {
