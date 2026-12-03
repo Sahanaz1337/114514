@@ -317,7 +317,7 @@ mod tests {
     fn create_write_read_and_close_local_windows_mapping() {
         use std::time::{SystemTime, UNIX_EPOCH};
         let epoch = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-        let name = format!("Local\\\\SpanPilotFrame_test_{}_{}", std::process::id(), epoch);
+        let name = format!("Local\\SpanPilotFrame_test_{}_{}", std::process::id(), epoch);
         let utf16 = name.encode_utf16().collect::<Vec<u16>>();
         let writer = unsafe { sp_frame_writer_new(utf16.as_ptr(), utf16.len() as u32) };
         assert!(!writer.is_null(), "Windows mapping writer failed");
