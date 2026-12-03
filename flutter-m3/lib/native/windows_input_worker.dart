@@ -232,7 +232,25 @@ void _inputWorkerEntry(SendPort output) {
                   final coords = pair as List<dynamic>;
                   return DesktopPoint(coords[0] as int, coords[1] as int);
                 }).toList();
-            await win.clickOrDrag(path, message[3] as int);
+            if (path.isEmpty) {
+              throw StateError('Empty remote gesture');
+            }
+            final buttons = message[3] as int;
+            if (virtualMode) {
+              // Legacy screenAction must honor the selected virtual mode;
+              // it must never silently teleport the shared system cursor.
+              virtual.begin(path.first, buttons);
+              try {
+                for (final point in path.skip(1)) {
+                  virtual.move(point);
+                }
+              } finally {
+                // A rejected UP retains the hold for the watchdog to retry.
+                virtual.end(path.last);
+              }
+            } else {
+              await win.clickOrDrag(path, buttons);
+            }
           case 'wheel':
             final coords = message[2] as List<dynamic>;
             final point = DesktopPoint(coords[0] as int, coords[1] as int);
