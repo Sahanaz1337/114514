@@ -222,19 +222,18 @@ class _ScreenWindowState extends State<ScreenWindow> {
         : MonitorSurface(
             monitor: monitor,
             enabled: true,
-            onPress: !_liveMessageMode ? null : (point, buttons) => _send('screenPress', {
+            onPress: (point, buttons) => _send('screenPress', {
               'point': [point.x, point.y],
               'buttons': buttons,
             }),
-            onDrag: !_liveMessageMode ? null : (point) => _send('screenDrag', {
+            onDrag: (point) => _send('screenDrag', {
               'point': [point.x, point.y],
             }),
-            onRelease: !_liveMessageMode ? null : (point) => _send('screenRelease', {
+            onRelease: (point) => _send('screenRelease', {
               'point': [point.x, point.y],
             }),
             onCancel: () => _send('screenCancel', {}),
-            onKeepAlive: !_liveMessageMode ? null
-                : () => _send('screenKeepAlive', {}),
+            onKeepAlive: () => _send('screenKeepAlive', {}),
             onAction: (points, buttons) => _send('screenAction', {
               'points': [
                 for (final p in points) [p.x, p.y],
