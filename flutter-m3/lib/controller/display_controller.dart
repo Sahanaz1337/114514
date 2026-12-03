@@ -285,12 +285,48 @@ class DisplayController extends DisplayModel {
 
   void _onCaptureEvent(CaptureEvent event) {
     if (_closed || !_liveCaptureEnabled) {
-      if (event is CaptureFrame) {
-        _worker?.acknowledge(event.monitorId);
+      if (event is CaptureFrame || event is CaptureSharedFrame) {
+        final id = event is CaptureFrame
+            ? event.monitorId
+            : (event as CaptureSharedFrame).monitorId;
+        _worker?.acknowledge(id);
       }
       return;
     }
     switch (event) {
+      case CaptureSharedFrame(
+          :final monitorId,
+          :final width,
+          :final height,
+          :final channelName,
+          :final sequence,
+        ):
+        if (!_monitors.any((m) => m.id == monitorId) ||
+            _paused.contains(monitorId)) {
+          _worker?.acknowledge(monitorId);
+          return;
+        }
+        if (width <= 0 || height <= 0 ||
+            width * height * 4 > 1920 * 1080 * 4) {
+          _worker?.acknowledge(monitorId);
+          _errors[monitorId] = '原生共享画面尺寸无效';
+          notifyListeners();
+          return;
+        }
+        final revision = ++_frameRevision;
+        _captureFrames[monitorId] = (
+          revision: revision,
+          width: width,
+          height: height,
+          data: null,
+          sharedName: channelName,
+          nativeSequence: sequence,
+        );
+        _childFrameGate.hold(
+          monitorId, revision, DateTime.now().millisecondsSinceEpoch,
+        );
+        // Do not trigger a dashboard repaint or clone any BGRA bytes.
+        // The independent child polls screenState for the shared channel.
       case CaptureFailure(:final monitorId, :final message):
         _childFrameGate.release(monitorId);
         _errors[monitorId] = message;
@@ -316,6 +352,8 @@ class DisplayController extends DisplayModel {
           width: width,
           height: height,
           data: data,
+          sharedName: null,
+          nativeSequence: null,
         );
         final now = DateTime.now().millisecondsSinceEpoch;
         if (now < (_childPreviewActiveUntil[monitorId] ?? 0)) {
