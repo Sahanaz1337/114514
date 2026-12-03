@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:ui' as ui;
+import 'dart:typed_data';
 
 import 'package:desktop_multi_window/desktop_multi_window.dart';
 import 'package:flutter/material.dart';
@@ -7,6 +8,7 @@ import 'package:flutter/services.dart';
 
 import '../controller/screen_windows.dart';
 import '../core/monitor.dart';
+import '../native/native_frame_channel.dart';
 import '../theme/app_theme.dart';
 import 'empty_state.dart';
 import 'monitor_surface.dart';
@@ -30,6 +32,7 @@ class _ScreenWindowState extends State<ScreenWindow> {
   MonitorInfo? _monitor;
   int? _revision;
   ui.Image? _frame;
+  NativeFrameReader? _nativeReader;
   bool _paused = false;
   bool _preview = false;
   // Default is safe local drag replay; live PostMessage is opt-in.
@@ -90,11 +93,36 @@ class _ScreenWindowState extends State<ScreenWindow> {
       }
 
       final oldFrame = _frame;
-      final data = state['data'] as Uint8List?;
+      final sharedName = state['sharedName'] as String?;
+      Uint8List? data = state['data'] as Uint8List?;
+      int? nativeWidth;
+      int? nativeHeight;
+      if (sharedName != null) {
+        if (_nativeReader?.name != sharedName) {
+          _nativeReader?.dispose();
+          _nativeReader = NativeFrameReader.tryOpen(sharedName);
+        }
+        if (_nativeReader == null) {
+          _recordRefreshFailure('Rust 原生共享画面不可用，请检查 DLL');
+          return;
+        }
+        final sample = _nativeReader!.read();
+        if (sample == null) {
+          // Writer may not yet have published the first image. Keep the last
+          // good frame and retry the same revision on the next poll.
+          return;
+        }
+        data = sample.pixels;
+        nativeWidth = sample.width;
+        nativeHeight = sample.height;
+      } else if (data != null && _nativeReader != null) {
+        _nativeReader?.dispose();
+        _nativeReader = null;
+      }
       ui.Image? nextFrame = revision == null ? null : oldFrame;
       if (data != null) {
-        final width = state['width'] as int;
-        final height = state['height'] as int;
+        final width = nativeWidth ?? state['width'] as int;
+        final height = nativeHeight ?? state['height'] as int;
         // Refuse malformed or unexpectedly huge frames before GPU decode.
         if (width <= 0 ||
             height <= 0 ||
@@ -172,6 +200,8 @@ class _ScreenWindowState extends State<ScreenWindow> {
   void dispose() {
     HardwareKeyboard.instance.removeHandler(_onEmergencyRelease);
     _poll?.cancel();
+    _nativeReader?.dispose();
+    _nativeReader = null;
     // Release any held input AND re-enable dashboard thumbnail decoding.
     unawaited(_send('screenClosed', {}));
     _retireFrame(_frame);
