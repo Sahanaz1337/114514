@@ -216,12 +216,22 @@ fn move_to(hwnd: Hwnd, origin: Rect, destination: Rect) -> bool {
     }
 }
 
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+pub struct RouterStats {
+    old_pid_skipped: u32,
+    new_hwnd_moved: u32,
+    own_window_recovered: u32,
+    unqueryable_pid: u32,
+}
+
 /// Not thread-safe: create, poll and destroy on the same dedicated Dart isolate.
 pub struct NativeRouter {
     start_ticks: u64,
     own_pid: u32,
     own_image: String,
     attempted: HashSet<(u32, u64, Hwnd)>,
+    stats: RouterStats,
 }
 
 impl NativeRouter {
@@ -233,10 +243,12 @@ impl NativeRouter {
             own_pid: unsafe { GetCurrentProcessId() },
             own_image: own_binary(),
             attempted: HashSet::new(),
+            stats: RouterStats::default(),
         }
     }
 
     fn route(&mut self, primary: Rect, extension: Rect) -> i32 {
+        self.stats = RouterStats::default();
         let Some(windows) = enum_windows() else {
             return -2;
         };
@@ -248,6 +260,7 @@ impl NativeRouter {
                 continue;
             }
             let Some((born, image)) = process_details(pid) else {
+                self.stats.unqueryable_pid = self.stats.unqueryable_pid.saturating_add(1);
                 continue;
             };
             let belongs_to_app = pid == self.own_pid
@@ -258,8 +271,11 @@ impl NativeRouter {
             if belongs_to_app {
                 // Every SpanPilot engine window stays on the primary monitor.
                 if let Some(rect) = ordinary_window(hwnd) {
-                    if !primary.within_margin(rect, 12) {
-                        let _ = move_to(hwnd, rect, primary);
+                    if !primary.within_margin(rect, 12)
+                        && move_to(hwnd, rect, primary)
+                    {
+                        self.stats.own_window_recovered =
+                            self.stats.own_window_recovered.saturating_add(1);
                     }
                 }
                 continue;
@@ -268,6 +284,8 @@ impl NativeRouter {
             // Decisive invariant: activation, HWND creation, tray restore and
             // restart of the router cannot turn a PREEXISTING PID into a new app.
             if born <= self.start_ticks {
+                self.stats.old_pid_skipped =
+                    self.stats.old_pid_skipped.saturating_add(1);
                 continue;
             }
             let identity = (pid, born, hwnd);
@@ -289,6 +307,8 @@ impl NativeRouter {
             self.attempted.insert(identity);
             if move_to(hwnd, rect, extension) {
                 relocated += 1;
+                self.stats.new_hwnd_moved =
+                    self.stats.new_hwnd_moved.saturating_add(1);
             }
             // Bound work per polling interval without starving desktop/UI.
             if relocated >= 2 {
@@ -328,6 +348,20 @@ pub unsafe extern "C" fn sp_router_poll(
         return -1;
     };
     (*handle).route(primary, extension)
+}
+
+/// # Safety
+/// handle is an exclusive live pointer returned by sp_router_new, and out
+/// points to one writable RouterStats structure (4 consecutive u32 values).
+#[no_mangle]
+pub unsafe extern "C" fn sp_router_stats(
+    handle: *mut NativeRouter, out: *mut RouterStats,
+) -> i32 {
+    if handle.is_null() || out.is_null() {
+        return -1;
+    }
+    *out = (*handle).stats;
+    0
 }
 
 /// # Safety
