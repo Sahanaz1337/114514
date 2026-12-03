@@ -6,7 +6,16 @@ import '../core/monitor.dart';
 
 enum PreviewLayout { overview, focus }
 
-typedef ScreenFrame = ({int revision, int width, int height, Uint8List data});
+// Only one of data/sharedName is populated. A shared frame's raw pixels
+// remain inside a Rust Windows mapping and never enter Flutter MethodChannel.
+typedef ScreenFrame = ({
+  int revision,
+  int width,
+  int height,
+  Uint8List? data,
+  String? sharedName,
+  int? nativeSequence,
+});
 
 abstract class DisplayModel extends ChangeNotifier {
   bool get isPreview => false;
