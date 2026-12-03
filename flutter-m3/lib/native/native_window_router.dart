@@ -6,12 +6,35 @@
 import 'dart:ffi';
 import 'dart:io';
 
+import 'package:ffi/ffi.dart';
+
 import '../core/monitor.dart';
+
+final class _NativeStats extends Struct {
+  @Uint32()
+  external int oldSkipped;
+  @Uint32()
+  external int newMoved;
+  @Uint32()
+  external int ownRecovered;
+  @Uint32()
+  external int unqueryable;
+}
+
+typedef NativeRouterStats = ({
+  int oldSkipped,
+  int newMoved,
+  int ownRecovered,
+  int unqueryable,
+});
 
 typedef _RouterNewNative = Pointer<Void> Function();
 typedef _RouterFreeNative = Void Function(Pointer<Void>);
 typedef _RouterPollNative = Int32 Function(
   Pointer<Void>, Int32, Int32, Int32, Int32, Int32, Int32, Int32, Int32,
+);
+typedef _RouterStatsNative = Int32 Function(
+  Pointer<Void>, Pointer<_NativeStats>,
 );
 typedef _VersionNative = Uint32 Function();
 
@@ -20,6 +43,7 @@ class NativeWindowRouter {
     this._router,
     this._poll,
     this._free,
+    this._stats,
   );
 
   Pointer<Void> _router;
@@ -27,6 +51,7 @@ class NativeWindowRouter {
     Pointer<Void>, int, int, int, int, int, int, int, int,
   ) _poll;
   final void Function(Pointer<Void>) _free;
+  final int Function(Pointer<Void>, Pointer<_NativeStats>) _stats;
 
   static NativeWindowRouter? tryOpen() {
     if (!Platform.isWindows) return null;
@@ -46,9 +71,13 @@ class NativeWindowRouter {
           )>('sp_router_poll');
       final free = native.lookupFunction<_RouterFreeNative,
           void Function(Pointer<Void>)>('sp_router_free');
+      final stats = native.lookupFunction<_RouterStatsNative,
+          int Function(Pointer<Void>, Pointer<_NativeStats>)>(
+        'sp_router_stats',
+      );
       final handle = create();
       if (handle == nullptr) return null;
-      return NativeWindowRouter._(handle, poll, free);
+      return NativeWindowRouter._(handle, poll, free, stats);
     } catch (_) {
       // Fail CLOSED for routing. Never silently resume the broken Dart
       // baseline logic that automatically stole old applications.
@@ -70,6 +99,22 @@ class NativeWindowRouter {
       throw StateError('Rust window router returned code $result');
     }
     return result;
+  }
+
+  NativeRouterStats? stats() {
+    if (_router == nullptr) return null;
+    final native = calloc<_NativeStats>();
+    try {
+      if (_stats(_router, native) != 0) return null;
+      return (
+        oldSkipped: native.ref.oldSkipped,
+        newMoved: native.ref.newMoved,
+        ownRecovered: native.ref.ownRecovered,
+        unqueryable: native.ref.unqueryable,
+      );
+    } finally {
+      calloc.free(native);
+    }
   }
 
   void dispose() {
