@@ -28,7 +28,7 @@ abstract class DisplayModel extends ChangeNotifier {
   void setHighQuality(bool enabled) {}
   // A virtual pointer does not teleport the physical Windows cursor; not
   // every legacy program responds to posted WM_MOUSE messages.
-  bool get virtualMessageInputEnabled => true;
+  bool get virtualMessageInputEnabled => false;
   void setVirtualMessageInputEnabled(bool enabled) {}
   PreviewLayout get layout;
 
