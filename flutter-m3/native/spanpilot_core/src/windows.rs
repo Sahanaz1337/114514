@@ -155,6 +155,10 @@ fn process_details(pid: u32) -> Option<(u64, String)> {
     result
 }
 
+fn executable_basename(image: &str) -> &str {
+    image.rsplit(|c| c == '\\' || c == '/').next().unwrap_or(image)
+}
+
 fn own_binary() -> String {
     let mut buffer = vec![0u16; 2048];
     let count = unsafe { GetModuleFileNameW(0, buffer.as_mut_ptr(), buffer.len() as u32) };
@@ -246,8 +250,11 @@ impl NativeRouter {
             let Some((born, image)) = process_details(pid) else {
                 continue;
             };
-            let belongs_to_app =
-                pid == self.own_pid || (!self.own_image.is_empty() && image == self.own_image);
+            let belongs_to_app = pid == self.own_pid
+                || (!self.own_image.is_empty()
+                    && (image == self.own_image
+                        || executable_basename(&image)
+                            == executable_basename(&self.own_image)));
             if belongs_to_app {
                 // Every SpanPilot engine window stays on the primary monitor.
                 if let Some(rect) = ordinary_window(hwnd) {
