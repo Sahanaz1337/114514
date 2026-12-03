@@ -7,6 +7,7 @@ import 'dart:typed_data';
 
 import 'package:ffi/ffi.dart';
 import '../core/monitor.dart';
+import 'capture_source.dart';
 
 final class WinRect extends Struct {
   @Int32()
@@ -373,6 +374,114 @@ class Win32Api {
     return (_leftDown, _leftUp);
   }
 
+  // Streaming remote gestures: send DOWN when the user presses and UP when
+  // released, rather than replaying a held drag after the user lets go.
+  // There is still only one real Windows cursor, shared by both monitors.
+  int _remoteButtons = 0;
+  DesktopPoint? _remoteOriginal;
+  DesktopPoint? _remoteLast;
+
+  void remoteBegin(DesktopPoint point, int buttons) {
+    remoteCancel();
+    if (_ownWindowBounds().any((bounds) => _isOnWindow(point, bounds))) {
+      throw StateError('Cannot press inside this controller window');
+    }
+    final original = cursorPosition();
+    if (setCursorPos(point.x, point.y) == 0) {
+      throw StateError('SetCursorPos failed: ${getLastError()}');
+    }
+    final (down, _) = _buttonFlags(buttons);
+    try {
+      _mouseEvent(down);
+      _remoteOriginal = original;
+      _remoteLast = point;
+      _remoteButtons = buttons;
+    } catch (_) {
+      if (original != null) {
+        setCursorPos(original.x, original.y);
+      }
+      rethrow;
+    }
+  }
+
+  void remoteMove(DesktopPoint point) {
+    if (_remoteButtons == 0) {
+      return;
+    }
+    if (setCursorPos(point.x, point.y) == 0) {
+      throw StateError('SetCursorPos failed: ${getLastError()}');
+    }
+    _remoteLast = point;
+  }
+
+  Future<void> remoteEnd(DesktopPoint point) async {
+    if (_remoteButtons == 0) {
+      return;
+    }
+    try {
+      remoteMove(point);
+    } finally {
+      final saved = _remoteOriginal;
+      final last = _remoteLast;
+      final (_, up) = _buttonFlags(_remoteButtons);
+      _remoteButtons = 0;
+      _remoteOriginal = null;
+      _remoteLast = null;
+      try {
+        _mouseEvent(up);
+      } finally {
+        if (saved != null && last != null) {
+          await _restoreCursor(saved, last);
+        }
+      }
+    }
+  }
+
+  // The watchdog and cancel/close paths must always send a button-up.
+  void remoteCancel() {
+    if (_remoteButtons == 0) {
+      return;
+    }
+    final saved = _remoteOriginal;
+    final last = _remoteLast;
+    final (_, up) = _buttonFlags(_remoteButtons);
+    _remoteButtons = 0;
+    _remoteOriginal = null;
+    _remoteLast = null;
+    try {
+      _mouseEvent(up);
+    } finally {
+      if (saved != null && last != null) {
+        final now = cursorPosition();
+        if (now != null &&
+            (now.x - last.x).abs() <= 3 &&
+            (now.y - last.y).abs() <= 3) {
+          setCursorPos(saved.x, saved.y);
+        }
+      }
+    }
+  }
+
+  bool get remoteButtonHeld => _remoteButtons != 0;
+
+  /// Bound a long drag replay to at most 24 positions while preserving the
+  /// first/last targets and spacing samples across the entire path.
+  static List<DesktopPoint> sampleDragPath(
+    List<DesktopPoint> points, {int maxSamples = 24}
+  ) {
+    if (maxSamples < 2 || points.length <= maxSamples) {
+      return points;
+    }
+    final result = <DesktopPoint>[points.first];
+    final length = points.length - 1;
+    for (var step = 1; step < maxSamples - 1; step++) {
+      final index = (step * length / (maxSamples - 1)).round();
+      result.add(points[index]);
+    }
+    result.add(points.last);
+    return result;
+  }
+
   Future<void> clickOrDrag(List<DesktopPoint> points, int buttons) async {
     if (points.isEmpty) return;
     final windows = _ownWindowBounds();
@@ -391,13 +500,13 @@ class Win32Api {
       _mouseEvent(down);
       buttonHeld = true;
       if (points.length > 1) {
-        for (final point in points.skip(1)) {
+        for (final point in sampleDragPath(points).skip(1)) {
           if (setCursorPos(point.x, point.y) == 0) {
             throw StateError('SetCursorPos failed: ${getLastError()}');
           }
           finalPoint = point;
-          // Gentle replay: not a truly independent second system cursor.
-          await Future<void>.delayed(const Duration(milliseconds: 9));
+          // Replay is bounded and runs in the input isolate, never on UI.
+          await Future<void>.delayed(const Duration(milliseconds: 5));
         }
       }
     } finally {
@@ -426,7 +535,7 @@ class Win32Api {
 
   Future<void> _restoreCursor(DesktopPoint? original, DesktopPoint last) async {
     if (original == null) return;
-    await Future<void>.delayed(const Duration(milliseconds: 145));
+    await Future<void>.delayed(const Duration(milliseconds: 75));
     final now = cursorPosition();
     // Respect a user's intentional cursor movement while input is replayed.
     if (now != null && (now.x - last.x).abs() <= 3 &&
@@ -436,7 +545,7 @@ class Win32Api {
   }
 }
 
-class Win32GdiCaptureSession {
+class Win32GdiCaptureSession implements CaptureSource {
   Win32GdiCaptureSession(this.api, this.monitor,
       {int maxWidth = 960, int maxHeight = 600}) {
     final scale = [
@@ -486,7 +595,9 @@ class Win32GdiCaptureSession {
 
   final Win32Api api;
   final MonitorInfo monitor;
+  @override
   late final int width;
+  @override
   late final int height;
   late final int screenDC;
   late final int memoryDC;
@@ -495,7 +606,8 @@ class Win32GdiCaptureSession {
   late final Pointer<Uint8> pixels;
   bool disposed = false;
 
-  Uint8List capture() {
+  @override
+  Uint8List capture({bool copyPixels = true}) {
     if (disposed) throw StateError('capture session disposed');
     // Downsample directly in GDI; avoid 4K raw frame transfers to Flutter UI.
     final ok = api.stretchBlt(
@@ -506,9 +618,14 @@ class Win32GdiCaptureSession {
     if (ok == 0) {
       throw StateError('StretchBlt failed: ${api.getLastError()}');
     }
-    return Uint8List.fromList(pixels.asTypedList(width * height * 4));
+    final nativePixels = pixels.asTypedList(width * height * 4);
+    // When the caller immediately transfers the frame to another Dart isolate,
+    // avoid an extra heap-sized copy. The native view is only valid until the
+    // next capture or session disposal.
+    return copyPixels ? Uint8List.fromList(nativePixels) : nativePixels;
   }
 
+  @override
   void dispose() {
     if (disposed) return;
     disposed = true;

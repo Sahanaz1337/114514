@@ -1,4 +1,178 @@
-# Dual Screen Studio — Flutter Material 3 v0.5
+# v0.6.1 — 卡顿、虚拟鼠标拖拽及旧程序误迁移修复
+
+## 真实行为
+
+- **窗口迁移只在“进程第一次被观察到”时进行**。启动控制台后，已经打开、并且可见的普通软件可迁移到扩展屏一次；之后真正新启动的软件也迁移一次。同一个旧进程从托盘、任务栏重新呼出，甚至重建一个新 HWND，**不应被误认为重新启动**。用户手动移回主屏后也不反复抢位置。隐藏/最小化的旧进程在控制台启动前也通过 `K32EnumProcesses` 记录身份；未提前显示的旧程序不会在恢复时突然被迁移。无法对具有特殊权限、独占模式、不同 Windows 会话或自行抢回位置的程序保证成功。
+- **默认虚拟鼠标消息模式**。主屏的扩展屏操作预览使用 `WindowFromPoint`、`ScreenToClient` 和 `PostMessageW` 将左/右/中键 Down/Move/Up 和滚轮发送到目标程序；拖拽期间不再使用 `SetCursorPos` 将 Windows 唯一的物理光标跳到 HDMI，因而 Flutter 预览仍有机会持续收到 PointerMove 和 PointerUp。离开预览、关闭窗口、Esc、失联等情况会释放状态。
+- **兼容模式切换（不加按钮、不改 M3 布局）**：在主控制台按 `Ctrl+Shift+M` 可在两种模式间切换。默认虚拟消息模式更稳定，但某些游戏、Raw Input、管理员权限程序、需要真实前台鼠标位置的程序可能不响应 `PostMessageW`；这时可切到原来的共享物理指针 `SendInput` 兼容模式，后者仍可能让主屏拖拽中断。这并不是第二个 Windows HID 或硬件指针。
+- **减少冗余画面捕获与解码**：仅使用首页卡片时截图线程约 3 FPS；打开独立操作预览后，GDI 最多 10 FPS、可用的 Rust DXGI 使用配置的 FPS。主界面暂停该屏幕重复缩略图 GPU 解码，关闭独立窗口后恢复。保留原有 GDI/可选 Rust DXGI 质量档、ACK 背压及异常回退逻辑。
+- **新增实测性能日志**：`%LOCALAPPDATA%\DualScreenStudio\capture-performance.log` 每约 10 秒记录后台有效帧率（sent_fps）、平均截图耗时（capture_avg_ms）、阻塞次数（ack_blocked）、使用 DXGI 或 GDI。原有 `capture-backend.log` 记录每个屏幕启用的后端及分辨率。日志不会包含实际屏幕图像。
+- **原 UI 保留**：原 PR #1 的首页侧栏、玻璃卡片、主题、字体、窗口控制按钮源码不变；只修改内部服务和已经存在的 MonitorSurface 输入行为。
+
+## 更新与验证（Windows PowerShell 5.1）
+
+```powershell
+$ErrorActionPreference='Stop'
+Get-Process DualScreenStudio_M3 -ErrorAction SilentlyContinue | Stop-Process -Force
+cd "$env:USERPROFILE\Downloads\114514-M3-SAFE"
+git pull --ff-only origin fix/m3-blackscreen-safe-ui-20261202
+if($LASTEXITCODE -ne 0){throw 'UPDATE_FAILED'}
+.\build-and-run-m3.cmd
+if($LASTEXITCODE -ne 0){throw 'BUILD_FAILED'}
+```
+
+默认虚拟输入和背景解码优化应在重构后生效；打开扩展屏操作窗口后试一试 **按住鼠标左键、在同一个主屏预览内拖动并松开**。针对不同软件的虚拟消息兼容性需实机验证。
+
+**状态：** 源码和测试用例已写入；没有 Windows Flutter/MSVC、Rust cargo GPU 后端编译、真实双屏和 MobaXterm 长时间稳定测试回执。不得宣称已经完全不卡或可运行 60 FPS。M3 主页面的 shader GPU 卡顿风险仍可能存在。
+
+---
+
+# Dual Screen Studio M3 v0.6.0 — 三项用户问题修复（2026-12-02）
+
+**不修改原 PR #1 的 M3 主页面布局、字体、侧栏、玻璃按钮或窗口按钮位置。** 所有改动集中于用户态窗口路由、扩展屏预览鼠标事件、画面捕获及其原有预览组件。
+
+## 1. 控制台启动后，已打开及新打开的软件都迁移到扩展屏
+- 不再对控制台启动前存在的普通顶层程序窗口永久豁免；后台路由在启动时每轮最多搬迁 3 个合格窗口，此后新窗口继续自动路由。
+- 普通应用（包括已打开的 MobaXterm）会尝试进入第一个非主显示器；控制台及其预览子窗口留在主屏。桌面、任务栏、工具弹窗、最小化窗口等不会被强制移动；最小化程序恢复为普通可见窗口后才会处理。
+- 使用 `EnumWindows`、`SetWindowPos` 等官方用户态接口，不改注册表/驱动/屏幕模式。跨进程移动是 best-effort，**不能保证绝对零帧出现在错误屏幕**，权限更高的软件或独占全屏应用也可能拒绝。
+
+## 2. 左键长按不再等松开后才发送
+- 原逻辑只在 `PointerUp` 时重放全部移动路径，因此目标应用在整个长按期间没有收到实际 `mouse-down`。
+- 现在扩展屏预览使用连续 `screenPress`（立刻按下）、`screenDrag`（限频移动）、`screenRelease`（松开）以及 `screenCancel`（取消）；由独立 Dart input isolate 通过 `SendInput` 执行。
+- 增加 250ms 保活与 1.6 秒失联 watchdog；即便保活存在，连续按住超过 8 秒也会强制释放，避免系统左键残留。
+- 关闭子窗口、暂停屏幕捕获、鼠标取消事件也会发送 release/cancel；在子窗口按 `Esc` 可紧急松键。
+- **仍然不是独立的第二个 Windows 原生光标。** 物理系统指针是共享的，输入时可能临时跳转至 HDMI 目标位置。完全分离的两个真实系统指针无法靠此无驱动用户态方案保证。
+
+## 3. 连接后预览很糊、很卡
+- 老版 GDI 默认最多 **960×600 / 8 FPS**。现在高质量模式优先使用新加的 **Rust + DXGI Desktop Duplication** DLL，读取 GPU 桌面帧，在跨入 Dart 前限制为不超过 **1920×1080 BGRA**，上限 16 FPS；独立窗口最多约 12.5Hz 更新，不无限排队。
+- Windows 构建脚本在检测到 Cargo/MSVC 时尝试编译并打包 `dual_screen_dxgi.dll`。构建成功显示 **`[PASS] RUST_DXGI_DLL_INCLUDED`**；找不到 Rust 或 GPU 初始化失败，则自动退回兼容 GDI（高质量最多 1600×900、平衡模式最多 1280×720）。
+- 主窗口 `Ctrl+Shift+Q` 切换高质量和 GDI 平衡模式，不增加界面控件；`Ctrl+Shift+L` 开关实时捕获；`Ctrl+Shift+R` 开关新旧程序自动路由。
+- GDI 仍由 CPU 读取及缩放，不可能保证达到原生 60Hz 桌面手感。Rust DXGI 的 D3D11 CPU staging/readback 也仍有成本，本版并非零拷贝 Flutter GPU texture。画面受 DRM、UAC、安全桌面及应用权限限制。
+
+## 构建与运行（已克隆的 Windows PowerShell 5.1）
+
+```powershell
+$ErrorActionPreference='Stop'
+Get-Process DualScreenStudio_M3 -ErrorAction SilentlyContinue | Stop-Process -Force
+cd "$env:USERPROFILE\Downloads\114514-M3-SAFE"
+git pull --ff-only origin fix/m3-blackscreen-safe-ui-20261202
+if($LASTEXITCODE -ne 0){throw 'GIT_PULL_FAILED'}
+.\build-and-run-m3.cmd
+if($LASTEXITCODE -ne 0){throw 'BUILD_FAILED'}
+```
+
+如果输出 `[PASS] RUST_DXGI_DLL_INCLUDED`，请复制**整个** `dist\DualScreenStudio_M3\` 目录，包含 `dual_screen_dxgi.dll`，才能在别的 Windows 电脑上使用 GPU 捕获；否则当前将使用 GDI 兼容模式。
+
+## 验证状态
+- 已提交代码与回归测试，包含启动迁移既有窗口、左键按下/移动/松开/取消、超时安全策略、质量档位和负坐标验证。
+- **本环境没有 Windows + Flutter + MSVC + Rust 编译链及真实 HDMI 双屏，因此尚未通过 Flutter analyze、flutter test、Rust cargo build、Windows Release、MobaXterm 和长时间输入/帧率实测。** Rust GPU 模块为**可选实验性后端**，失败必须回退 GDI；不能在取得主机日志前宣称高清和卡顿已彻底解决。
+- 原 M3 界面的核心页面、主题和卡片布局保持不动；在 MonitorSurface 增加的实时输入回调不改变布局几何。
+
+---
+
+# v0.5.4 — 虚拟鼠标与卡顿优化（2026-12-02）
+
+**保持原 PR #1 的 M3 界面几何布局**：侧栏、导航、玻璃收藏按钮、卡片大小/圆角、字体和标题栏位置均未调整。本次只在原 `MonitorSurface` 内叠加一个不会拦截点击的指针画层。
+
+## 虚拟鼠标（无驱动）
+- 在主屏幕的**扩展屏操作预览窗口**里移动鼠标，即可显示独立的白色箭头指针；鼠标离开预览后，箭头仍停在最后位置。
+- 绘制使用 `ValueNotifier`、`ValueListenableBuilder` 与 `RepaintBoundary`，鼠标每次移动只重绘指针层，不触发整个 Material 3 主页面重建。
+- 点击、右键、滚轮和拖拽仍通过 Windows 官方 `SendInput` / `SetCursorPos` 控制真实扩展屏。**Windows 仍只有一个物理系统光标**：输入时它会被短暂移动到目标屏幕然后恢复；本功能不提供独立硬件鼠标，不能保证实体 HDMI 屏幕上同时出现两个原生指针。
+- 虚拟箭头只绘制在主屏的预览内，不会另开窗口到扩展屏，符合控制台不进入扩展屏的要求。
+
+## 性能改动
+- 在用户态 **独立 Dart isolate** 处理 Win32 鼠标输入，不让跨进程窗口检查及拖拽回放阻塞 Flutter UI。
+- 拖拽路径最多重放 24 个采样点（以前最多 65 个），每步约 5ms；鼠标恢复等待从 145ms 缩短为 75ms。仍保留窗口保护和真实鼠标移动检测。
+- GDI 捕获线程新增 **重复帧检测**，静止画面减少整帧传输/Flutter 解码；500ms 会强制更新一次，避免小范围变化被永久忽略。
+- 保留 v0.5.3 的后台窗口扫描 isolate、GDI ACK 背压、首页 300ms 缩略图节流和 8 FPS 上限。此优化旨在降低 CPU、Dart GC、GPU 解码和 UI 卡顿，不会凭空把 8 FPS 变成 60 FPS。
+- 不安装驱动、不注入任何进程、不改注册表或 HDMI 拓扑。
+
+## 使用
+1. PowerShell 5.1 在仓库根目录更新并运行 `.\build-and-run-m3.cmd`。
+2. 聚焦主控制台，按 `Ctrl+Shift+L` 启用实时捕获；按原有卡片打开扩展屏预览窗口，移动鼠标即可看到虚拟指针。
+3. `Ctrl+Shift+R` 暂停/恢复新程序自动进入扩展屏的窗口路由功能。
+
+## 验收说明
+已提交重复帧、坐标、拖拽、虚拟指针和输入 worker 的回归测试源码，GitHub 代码检查待执行。**当前没有 Windows Flutter/MSVC + 双 HDMI 实机测试环境**，不能承诺 v0.5.4 Windows Release 已通过或已彻底消除卡顿；必须以 `flutter analyze`、`flutter test`、Windows 编译及实机结果为准。
+
+---
+
+# v0.5.3 — 卡顿修复（原 PR #1 Material 3 布局完全保留）
+
+这次不再单纯增加 FPS。主要瓶颈是 Flutter 主 isolate 中的同步 Win32 窗口扫描，以及每次 GDI 抓帧引起整页 M3/玻璃卡片重建。本修复保留原 8 个 UI 文件、玻璃按钮、字体、间距和窗口控件的 Git 字节内容。
+
+- **窗口路由放到独立 Dart isolate**：`window_routing_service.dart` 封装所有周期性 `EnumWindows`、`GetWindowTextLengthW` 等跨进程调用。MobaXterm 无响应时不再在 Flutter 主线程执行该扫描；主屏约束和新窗口进入 HDMI 的原规则保留。
+- **独立控制窗口与首页缩略图分开更新**：原始像素帧继续供独立窗口按最多 8fps 获取；首页卡片只在约 300ms 间隔时解码与通知页面，减少整页 Material 3 布局和玻璃重绘。
+- **减少 GDI 内存拷贝**：从 DIB 视图直接生成 `TransferableTypedData`，避免同一 BGRA 画面先复制到 Dart 堆一次，随后又复制到跨 isolate 缓冲区。原 `capture()` API 默认仍会复制，以维持现有调用者兼容。
+- **原有保护不变**：默认安全模式不开启实时画面；Ctrl+Shift+L 启停实时捕获，Ctrl+Shift+R 启停窗口路由；仍不安装驱动、修改显示设置或注入其他进程。
+- **新增纯逻辑测试**：isolate 显示器消息（含负坐标）、安全关闭和缩略图节流。没有跨线程操作 Flutter widgets。
+
+**需要明确：** 这是针对代码热点的修复，不等于已经实测修好。GDI 8fps 的实时扩展屏预览依旧不可能拥有原生 60Hz 桌面的流畅度；如果主界面无捕获时仍持续卡顿，原液态玻璃 GPU 着色器/驱动也是潜在原因，未擅自改掉效果。Windows Flutter analyze/test、Windows Release 和双屏长期测试仍待实机验收。
+
+从已克隆仓库构建（PowerShell 5.1）：
+
+```powershell
+cd "$env:USERPROFILE\Downloads\114514-M3-SAFE"
+git pull --ff-only origin fix/m3-blackscreen-safe-ui-20261202
+.\build-and-run-m3.cmd
+```
+
+---
+
+# 2026-12-02：MobaXterm 自动路由与严重卡顿修复（原 M3 布局不变）
+
+当前版本已针对 **MobaXterm 打开后没有进入扩展屏** 和 Flutter 控制台卡顿做源代码修复：
+
+- **已存在的应用重新激活**：旧版把控制台启动前的所有窗口列为永久排除。现在在用户重新激活 MobaXterm 等单实例窗口时，也会尝试将其送到第一个 Windows 扩展显示器；不主动移动从未重新激活的旧窗口。
+- **异步移动**：旧版对最大化的外部程序使用同步 `ShowWindow` / `SetWindowPos`，若目标软件无响应，可能拖住 Flutter UI。现在使用 `ShowWindowAsync` 与 `SWP_ASYNCWINDOWPOS`，并延迟恢复最大化状态；该过程仍可能被目标软件拒绝。
+- **减少窗口扫描**：1200ms/轮（此前 650ms），每轮最多移动一个新的外部窗口；失败最多尝试三次。对自身窗口位置纠正加了退避，避免最大化窗口被不停恢复/重放。
+- **截图背压**：GDI worker 每个显示器最多保留一张待解码帧，Flutter 完成解码/丢帧后才 ACK 下一帧，防止排队堆积大量 BGRA 像素。
+- **快捷键安全停止（不加可见按钮）**：主窗口获焦后 `Ctrl+Shift+R` 暂停/重新开启自动窗口路由，`Ctrl+Shift+L` 暂停/开启实时捕获。卡死无法切换时，请先任务管理器结束 `DualScreenStudio_M3.exe`。
+- **手动诊断**：关闭控制台后，选中 MobaXterm，按 `Win+Shift+←` 或 `Win+Shift+→` 可使用 Windows 原生功能移动活动窗口。若原生操作失败，也应检查 MobaXterm 的窗口权限、最大化状态或 HDMI 扩展设置。
+
+**交付边界**：继续保持 PR #1 的 M3 界面文件原样（8 个 Git blob 一致），不安装驱动、不修改 Windows 显示配置；源码已提交，但 Windows Flutter `analyze/test`、Release 构建、MobaXterm 实机和长时间压力测试均未完成，不能承诺已经彻底解决卡顿。
+
+在已有克隆中使用 Windows PowerShell 5.1：
+```powershell
+taskkill /F /IM DualScreenStudio_M3.exe
+cd "$env:USERPROFILE\Downloads\114514-M3-SAFE"
+git pull --ff-only origin fix/m3-blackscreen-safe-ui-20261202
+.\build-and-run-m3.cmd
+```
+
+---
+
+# 2026-12-02 兼容窗口路由（保持原 M3 布局）
+
+当软件运行时，新打开的普通应用会自动移动到第一个扩展屏（如果存在）。控制台的主窗口及独立预览窗都固定在主屏。原来的 M3 侧栏、收藏、卡片、搜索和玻璃效果不动。
+
+实现只用用户态 Win32 的 `EnumWindows`、`GetWindowThreadProcessId`、`GetWindowRect`、`GetWindowLongPtrW`、`SetWindowPos`，不会安装驱动、注入进程或改变 Windows 显示模式。过滤任务栏、桌面、菜单、已有窗口和工具/弹窗，不持续抢夺其他应用位置。主屏约束约 650ms 执行一次，因此不是强隔离，敏感画面并不能保证零帧泄漏。由于不同权限与独占全屏，不能保证所有程序都能移动。
+
+现在默认预览 8 FPS（此前 4 FPS）、独立操作窗口以 125ms 周期检查更新。Ctrl+Shift+L 仍为隐形的实时画面开关；真实系统指针仍是一个，独立硬件级双指针无法在零驱动前提下实现。
+
+**测试**：加入 `test/window_router_test.dart`（6 项纯逻辑测试）；尚未运行 Windows Flutter analyze/test、Release 构建或 HDMI 物理双屏验收。
+
+---
+
+# Dual Screen Studio — Flutter M3 v0.5.2 (原布局保留版)
+
+## 黑屏防护不改变 PR #1 UI
+
+本分支完整恢复了 PR #1 的主界面布局、玻璃收藏按钮、顶部搜索工具栏、侧栏动画、字体和圆角。对于黑屏风险，仅在 Windows 的捕获与多窗口代码中增加安全防护：默认不进行高频屏幕截图；有界轮询、3 秒超时、像素帧有效性检查，以及在 Flutter 绘制结束后释放旧 `ui.Image`。
+
+**操作方式：** 启动后仍显示原有 M3 页面与设备卡片。默认是安全预览（不显示实时截图）。聚焦主窗口，按 **Ctrl + Shift + L** 开始实时捕获；再按一次暂停并清空帧缓冲。使用快捷键时会出现短暂提示，不会新增、删除或移动任何原有按钮。
+
+Windows PowerShell 5.1 从仓库根目录运行：
+
+```powershell
+.\build-and-run-m3.cmd
+```
+
+**注意：** 因保留原玻璃控件，GPU 着色器相关风险尚未排除。任何“黑屏已经彻底修复”的表述都要以用户 Windows 电脑实机压力测试为准；当前没有 Flutter Windows/MSVC 实测回执。
+
+---
+
+# 原始 v0.5 说明（历史参考）
 
 这是 Windows 10/11 x64 Flutter Material 3 完整源码工程（`pubspec.yaml`、`lib/`、`test/`、`scripts/`）。如果它位于升级包 `flutter-m3/` 目录中，请使用上一级的 **`build-and-run-m3.cmd`**，确保新 exe 被输出到旧工程旁的 `dist\DualScreenStudio_M3\`，而不是误启动 Rust Win32 的 `dual-screen-console-*.exe`。
 
@@ -8,7 +182,7 @@
 - 15 项 TextTheme 字重至少 w700，中文 `Microsoft YaHei UI`；标题 w800/w900。
 - 首页显示扩展屏和收藏。单击扩展屏打开独立窗口，可以在窗口内点击、滚动和拖拽 Windows 扩展桌面。
 - Windows 的窗口按钮位于右上角。拖动顶部空白区可移动窗口，双击可最大化或还原。侧栏底部可以收起导航。
-- 安全优先：默认不捕获控制窗口所在屏幕以防无限套娃，扩展屏仍正常捕获。
+- 安全优先：v0.5.2 默认暂停所有实时捕获，明确开启后仍避免捕获控制窗口所在屏幕。
 
 ## macOS UI 预览
 

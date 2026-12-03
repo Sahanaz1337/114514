@@ -6,6 +6,8 @@ import 'package:flutter/foundation.dart';
 import '../core/monitor.dart';
 import '../native/capture_worker.dart';
 import '../native/win32_api.dart';
+import '../native/window_routing_service.dart';
+import '../native/windows_input_worker.dart';
 import 'display_model.dart';
 
 export 'display_model.dart' show PreviewLayout;
@@ -13,19 +15,34 @@ export 'display_model.dart' show PreviewLayout;
 class DisplayController extends DisplayModel {
   Win32Api? _win;
   CaptureWorker? _worker;
+  WindowsInputWorker? _inputWorker;
+  WindowRoutingService? _windowRouterService;
+  bool _windowRoutingEnabled = true;
   StreamSubscription<CaptureEvent>? _events;
   Timer? _screenPoll;
   final Map<String, ui.Image> _frames = {};
   final Map<String, ScreenFrame> _captureFrames = {};
+  final Map<String, int> _childPreviewActiveUntil = {};
+  final Map<String, int> _childPriorityPulseMs = {};
   int _frameRevision = 0;
   final Map<String, String> _errors = {};
   final Set<String> _decoding = {};
   final Map<String, int> _frameEpoch = {};
+  // Card thumbnails don't need to rebuild the entire M3 dashboard at the
+  // same rate as an independently controlled screen window.
+  final Map<String, int> _lastThumbnailDecodeMs = {};
+  static const _thumbnailIntervalMs = 300;
+
+  @visibleForTesting
+  static bool thumbnailDecodeDue(int? previousMs, int currentMs) =>
+      previousMs == null ||
+      currentMs - previousMs >= _thumbnailIntervalMs;
   Set<String> _paused = {};
   List<MonitorInfo> _monitors = const [];
   String? _activeMonitorId;
   bool _closed = false;
   bool _ready = false;
+  bool _liveCaptureEnabled = false;
   bool _recordingMode = false;
   // Safety first: the window hosting the control panel is not captured by
   // default, even when WDA_EXCLUDEFROMCAPTURE reports success. GDI/screen
@@ -33,7 +50,10 @@ class DisplayController extends DisplayModel {
   bool _forceSafePreview = true;
   bool _affinityAccepted = false;
   String? _startupError;
-  int _fps = 10;
+  // The previous 4 FPS default was visibly laggy; safe capture stays opt-in.
+  int _fps = 16;
+  bool _highQuality = true;
+  bool _virtualMessageInputEnabled = true;
   PreviewLayout _layout = PreviewLayout.overview;
   // Windows exposes one shared cursor. Queue gestures so a second click cannot
   // interleave with a previous delayed cursor restoration / drag replay.
@@ -44,13 +64,33 @@ class DisplayController extends DisplayModel {
   @override
   String? get activeMonitorId => _activeMonitorId;
   @override
-  ui.Image? frameFor(String id) => _frames[id];
+  ui.Image? frameFor(String id) => _liveCaptureEnabled ? _frames[id] : null;
   @override
-  ScreenFrame? captureFrameFor(String id) => _captureFrames[id];
+  ScreenFrame? captureFrameFor(String id) =>
+      _liveCaptureEnabled ? _captureFrames[id] : null;
+
+  @override
+  void markInteractiveWindow(String monitorId, bool active) {
+    if (active) {
+      final now = DateTime.now().millisecondsSinceEpoch;
+      _childPreviewActiveUntil[monitorId] = now + 2500;
+      final lastPulse = _childPriorityPulseMs[monitorId] ?? 0;
+      if (now - lastPulse >= 800) {
+        _childPriorityPulseMs[monitorId] = now;
+        _worker?.markInteractiveMonitor(monitorId, true);
+      }
+    } else {
+      _childPreviewActiveUntil.remove(monitorId);
+      _childPriorityPulseMs.remove(monitorId);
+      _worker?.markInteractiveMonitor(monitorId, false);
+    }
+  }
   @override
   String? issueFor(String id) => _errors[id];
   @override
-  Set<String> get pausedIds => _paused;
+  Set<String> get pausedIds => _liveCaptureEnabled
+      ? _paused
+      : {for (final monitor in _monitors) monitor.id};
   @override
   bool get recordingMode => _recordingMode;
   @override
@@ -58,10 +98,18 @@ class DisplayController extends DisplayModel {
   bool get affinityAccepted => _affinityAccepted;
   bool get ready => _ready;
   @override
+  bool get liveCaptureEnabled => _liveCaptureEnabled;
+  @override
+  bool get windowRoutingEnabled => _windowRoutingEnabled;
+  @override
   String? get startupError => _startupError;
   bool get supported => Platform.isWindows;
   @override
   int get fps => _fps;
+  @override
+  bool get highQuality => _highQuality;
+  @override
+  bool get virtualMessageInputEnabled => _virtualMessageInputEnabled;
   @override
   PreviewLayout get layout => _layout;
 
@@ -76,6 +124,36 @@ class DisplayController extends DisplayModel {
     try {
       _win = Win32Api();
       _refreshMonitors();
+      // Enumerating other programs' HWNDs can block synchronously. All
+      // routing runs in its own isolate, never on the Flutter UI isolate.
+      try {
+        final routing = WindowRoutingService();
+        _windowRouterService = routing;
+        await routing.start(_monitors);
+        if (_closed) {
+          routing.dispose();
+          return;
+        }
+      } catch (e) {
+        _windowRouterService?.dispose();
+        _windowRouterService = null;
+        _windowRoutingEnabled = false;
+        debugPrint('Windows window routing unavailable: $e');
+      }
+      // Remote gestures do not belong on the Flutter UI isolate.
+      try {
+        final input = WindowsInputWorker();
+        _inputWorker = input;
+        await input.start();
+        if (_closed) {
+          input.dispose();
+          return;
+        }
+      } catch (e) {
+        _inputWorker?.dispose();
+        _inputWorker = null;
+        debugPrint('Windows input worker unavailable: $e');
+      }
       _worker = CaptureWorker();
       await _worker!.start();
       if (_closed) return;
@@ -104,6 +182,7 @@ class DisplayController extends DisplayModel {
       if (listEquals(found, _monitors)) return;
       final oldById = {for (final monitor in _monitors) monitor.id: monitor};
       _monitors = found;
+      _windowRouterService?.updateMonitors(found);
       for (final monitor in found) {
         if (oldById[monitor.id] != null &&
             oldById[monitor.id] != monitor) {
@@ -112,6 +191,7 @@ class DisplayController extends DisplayModel {
           _errors.remove(monitor.id);
           // A pending asynchronous decode must not publish a stale frame.
           _frameEpoch[monitor.id] = (_frameEpoch[monitor.id] ?? 0) + 1;
+          _lastThumbnailDecodeMs.remove(monitor.id);
         }
       }
       if (!found.any((m) => m.id == _activeMonitorId)) {
@@ -125,6 +205,7 @@ class DisplayController extends DisplayModel {
           _captureFrames.remove(id);
           _errors.remove(id);
           _frameEpoch[id] = (_frameEpoch[id] ?? 0) + 1;
+          _lastThumbnailDecodeMs.remove(id);
         }
       }
       _startupError = null;
@@ -138,7 +219,9 @@ class DisplayController extends DisplayModel {
 
   void _updateProtection() {
     final api = _win;
-    if (api == null) return;
+    // Avoid changing capture affinity or touching the preview pipeline in
+    // safe UI mode. This is the default on Windows.
+    if (api == null || !_liveCaptureEnabled) return;
     final windows = api.ownWindowHandles();
     _affinityAccepted = windows.isNotEmpty;
     final newPaused = <String>{};
@@ -165,26 +248,65 @@ class DisplayController extends DisplayModel {
     }
   }
 
-  void _configureCapture() => _worker?.configure(_monitors, _paused, _fps);
+  void _configureCapture() => _worker?.configure(
+        _monitors, pausedIds, _fps, highQuality: _highQuality,
+      );
 
   void _onCaptureEvent(CaptureEvent event) {
-    if (_closed) return;
+    if (_closed || !_liveCaptureEnabled) {
+      if (event is CaptureFrame) {
+        _worker?.acknowledge(event.monitorId);
+      }
+      return;
+    }
     switch (event) {
       case CaptureFailure(:final monitorId, :final message):
         _errors[monitorId] = message;
         notifyListeners();
       case CaptureFrame(:final monitorId, :final width, :final height, :final data):
         if (!_monitors.any((m) => m.id == monitorId) ||
-            _paused.contains(monitorId) || _decoding.contains(monitorId)) {
+            _paused.contains(monitorId)) {
+          _worker?.acknowledge(monitorId);
           return;
         }
+        final bytes = width * height * 4;
+        if (width <= 0 || height <= 0 ||
+            bytes != data.lengthInBytes || bytes > 12 * 1024 * 1024) {
+          _worker?.acknowledge(monitorId);
+          _errors[monitorId] = '屏幕帧大小异常';
+          notifyListeners();
+          return;
+        }
+        // Keep the newest raw frame available to the separate control window.
+        // This is independent of the slower dashboard thumbnail repaints.
+        _captureFrames[monitorId] = (
+          revision: ++_frameRevision,
+          width: width,
+          height: height,
+          data: data,
+        );
+        final now = DateTime.now().millisecondsSinceEpoch;
+        if (now < (_childPreviewActiveUntil[monitorId] ?? 0)) {
+          // A separate child already decodes this exact frame. Keep the
+          // dashboard's last thumbnail instead of decoding it twice.
+          _worker?.acknowledge(monitorId);
+          return;
+        }
+        final previous = _lastThumbnailDecodeMs[monitorId];
+        if (_decoding.contains(monitorId) ||
+            !thumbnailDecodeDue(previous, now)) {
+          _worker?.acknowledge(monitorId);
+          return;
+        }
+        _lastThumbnailDecodeMs[monitorId] = now;
         _decoding.add(monitorId);
         final frameEpoch = _frameEpoch[monitorId] ?? 0;
         try {
           ui.decodeImageFromPixels(data, width, height,
               ui.PixelFormat.bgra8888, (ui.Image decoded) {
             _decoding.remove(monitorId);
-            if (_closed ||
+            _worker?.acknowledge(monitorId);
+            if (_closed || !_liveCaptureEnabled ||
                 (_frameEpoch[monitorId] ?? 0) != frameEpoch ||
                 _paused.contains(monitorId) ||
                 !_monitors.any((m) => m.id == monitorId)) {
@@ -193,15 +315,13 @@ class DisplayController extends DisplayModel {
             }
             final old = _frames[monitorId];
             _frames[monitorId] = decoded;
-            _captureFrames[monitorId] = (
-              revision: ++_frameRevision, width: width, height: height, data: data,
-            );
             _errors.remove(monitorId);
             notifyListeners();
             _retireImage(old);
           });
         } catch (e) {
           _decoding.remove(monitorId);
+          _worker?.acknowledge(monitorId);
           _errors[monitorId] = '画面解码失败：$e';
           notifyListeners();
         }
@@ -211,7 +331,9 @@ class DisplayController extends DisplayModel {
   void _retireImage(ui.Image? previous) {
     if (previous == null) return;
     // Do not dispose an image until the frame that referenced it is painted.
-    Future<void>.delayed(const Duration(milliseconds: 300), previous.dispose);
+    // Dashboard thumbnails rebuild at most once per 300ms. Retain the old
+    // GPU image across a delayed Flutter frame to avoid black flashes.
+    Future<void>.delayed(const Duration(seconds: 1), previous.dispose);
   }
 
   @override
@@ -230,9 +352,100 @@ class DisplayController extends DisplayModel {
 
   @override
   void changeFps(int value) {
-    final next = value.clamp(2, 15);
+    final next = value.clamp(2, 20);
     if (next == _fps) return;
     _fps = next;
+    _configureCapture();
+    notifyListeners();
+  }
+
+  @override
+  void setVirtualMessageInputEnabled(bool enabled) {
+    if (_closed || _virtualMessageInputEnabled == enabled) return;
+    _virtualMessageInputEnabled = enabled;
+    final worker = _inputWorker;
+    if (worker != null) {
+      unawaited(_queueInput(() => worker.setVirtualMessageMode(enabled))
+          .catchError((Object e) {
+        debugPrint('Mouse input mode change failed: $e');
+      }));
+    }
+    notifyListeners();
+  }
+
+  @override
+  void setHighQuality(bool enabled) {
+    if (_highQuality == enabled) return;
+    _highQuality = enabled;
+    _configureCapture();
+    notifyListeners();
+  }
+
+  @override
+  void setWindowRoutingEnabled(bool enabled) {
+    if (_closed || _windowRoutingEnabled == enabled) return;
+    if (!enabled) {
+      _windowRoutingEnabled = false;
+      _windowRouterService?.dispose();
+      _windowRouterService = null;
+    } else {
+      if (_win == null) return;
+      _windowRoutingEnabled = true;
+      final routing = WindowRoutingService();
+      _windowRouterService = routing;
+      unawaited(routing.start(_monitors).then((_) {
+        if (_closed || !identical(_windowRouterService, routing)) {
+          routing.dispose();
+        }
+      }).catchError((Object e) {
+        if (!identical(_windowRouterService, routing)) return;
+        routing.dispose();
+        _windowRouterService = null;
+        _windowRoutingEnabled = false;
+        debugPrint('Cannot resume window routing: $e');
+        if (!_closed) notifyListeners();
+      }));
+    }
+    notifyListeners();
+  }
+
+  @override
+  void setLiveCaptureEnabled(bool enabled) {
+    if (_closed || _liveCaptureEnabled == enabled) return;
+    _liveCaptureEnabled = enabled;
+    if (!enabled) {
+      // Capturing may be paused while a remote button is held. Release it
+      // even if the child-window "pointer up" never reaches the host.
+      unawaited(cancelGesture().catchError((Object _) {}));
+      // Immediately stop the worker and release buffered preview images.
+      // The normal desktop and Windows display settings remain untouched.
+      final api = _win;
+      if (api != null) {
+        try {
+          for (final hwnd in api.ownWindowHandles()) {
+            api.setWindowDisplayAffinity(hwnd, 0);
+          }
+        } catch (_) {
+          // Pausing capture must still work even if a window just closed.
+        }
+      }
+      _paused.clear();
+      _affinityAccepted = false;
+      for (final image in _frames.values) {
+        _retireImage(image);
+      }
+      _frames.clear();
+      _captureFrames.clear();
+      _errors.clear();
+      _lastThumbnailDecodeMs.clear();
+      _childPreviewActiveUntil.clear();
+      _childPriorityPulseMs.clear();
+      for (final monitor in _monitors) {
+        _frameEpoch[monitor.id] = (_frameEpoch[monitor.id] ?? 0) + 1;
+      }
+    } else {
+      _updateProtection();
+    }
     _configureCapture();
     notifyListeners();
   }
@@ -268,29 +481,70 @@ class DisplayController extends DisplayModel {
   }
 
   @override
+  Future<void> press(DesktopPoint point, int buttons) {
+    final worker = _inputWorker;
+    if (worker == null) {
+      return Future<void>.error(StateError('输入线程尚未启动'));
+    }
+    return _queueInput(() => worker.begin(point, buttons));
+  }
+
+  @override
+  Future<void> drag(DesktopPoint point) {
+    final worker = _inputWorker;
+    if (worker == null) {
+      return Future<void>.error(StateError('输入线程尚未启动'));
+    }
+    return _queueInput(() => worker.move(point));
+  }
+
+  @override
+  Future<void> release(DesktopPoint point) {
+    final worker = _inputWorker;
+    if (worker == null) {
+      return Future<void>.error(StateError('输入线程尚未启动'));
+    }
+    return _queueInput(() => worker.end(point));
+  }
+
+  @override
+  Future<void> cancelGesture() {
+    final worker = _inputWorker;
+    if (worker == null) return Future<void>.value();
+    return _queueInput(worker.cancel);
+  }
+
+  @override
+  void keepGestureAlive() => _inputWorker?.keepAlive();
+
+  @override
   Future<void> action(List<DesktopPoint> points, int buttons) {
     if (points.isEmpty) return Future<void>.value();
-    final api = _win;
-    if (api == null) {
-      return Future<void>.error(StateError('Windows 输入层还未就绪'));
+    final worker = _inputWorker;
+    if (worker == null) {
+      return Future<void>.error(StateError('Windows 输入线程还未就绪'));
     }
-    return _queueInput(() => api.clickOrDrag(points, buttons));
+    return _queueInput(() => worker.gesture(points, buttons));
   }
 
   @override
   Future<void> scrollAt(DesktopPoint point, double deltaY) {
-    final api = _win;
-    if (api == null) {
-      return Future<void>.error(StateError('Windows 输入层还未就绪'));
+    final worker = _inputWorker;
+    if (worker == null) {
+      return Future<void>.error(StateError('Windows 输入线程还未就绪'));
     }
-    return _queueInput(() => api.wheelAt(point, deltaY));
+    return _queueInput(() => worker.wheel(point, deltaY));
   }
 
   @override
   void dispose() {
     _closed = true;
     _screenPoll?.cancel();
+    _windowRouterService?.dispose();
+    _windowRouterService = null;
     _events?.cancel();
+    _inputWorker?.dispose();
+    _inputWorker = null;
     _worker?.dispose();
     // Re-enable ordinary capture when closing the app.
     final api = _win;
@@ -304,6 +558,9 @@ class DisplayController extends DisplayModel {
     }
     _frames.clear();
     _captureFrames.clear();
+    _lastThumbnailDecodeMs.clear();
+    _childPreviewActiveUntil.clear();
+    _childPriorityPulseMs.clear();
     super.dispose();
   }
 }

@@ -10,6 +10,12 @@ typedef ScreenFrame = ({int revision, int width, int height, Uint8List data});
 
 abstract class DisplayModel extends ChangeNotifier {
   bool get isPreview => false;
+  // Preview controllers can remain simulated; real Windows capture is opt-in.
+  bool get liveCaptureEnabled => true;
+  void setLiveCaptureEnabled(bool enabled) {}
+  // Emergency opt-out for window routing, without changing the UI layout.
+  bool get windowRoutingEnabled => false;
+  void setWindowRoutingEnabled(bool enabled) {}
   List<MonitorInfo> get monitors;
   int get connectedCount => monitors.length;
   String? get activeMonitorId;
@@ -18,10 +24,18 @@ abstract class DisplayModel extends ChangeNotifier {
   bool get recordingMode;
   bool get forceSafePreview;
   int get fps;
+  bool get highQuality => true;
+  void setHighQuality(bool enabled) {}
+  // A virtual pointer does not teleport the physical Windows cursor; not
+  // every legacy program responds to posted WM_MOUSE messages.
+  bool get virtualMessageInputEnabled => true;
+  void setVirtualMessageInputEnabled(bool enabled) {}
   PreviewLayout get layout;
 
   ui.Image? frameFor(String id);
   ScreenFrame? captureFrameFor(String id) => null;
+  // A separate interactive child should own frame decoding while it is open.
+  void markInteractiveWindow(String monitorId, bool active) {}
   String? issueFor(String id);
   Future<void> start();
   void chooseMonitor(String id);
@@ -30,6 +44,14 @@ abstract class DisplayModel extends ChangeNotifier {
   void setRecordingMode(bool value);
   void setForceSafePreview(bool value);
   void detectNow();
+  // Streaming operations are optional for preview-only controllers.
+  // In production these are implemented by the isolated Win32 input worker.
+  Future<void> press(DesktopPoint point, int buttons) async {}
+  Future<void> drag(DesktopPoint point) async {}
+  Future<void> release(DesktopPoint point) async {}
+  Future<void> cancelGesture() async {}
+  void keepGestureAlive() {}
+
   Future<void> action(List<DesktopPoint> points, int buttons);
   Future<void> scrollAt(DesktopPoint point, double deltaY);
 }

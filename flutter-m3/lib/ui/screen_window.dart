@@ -34,11 +34,23 @@ class _ScreenWindowState extends State<ScreenWindow> {
   bool _preview = false;
   String? _issue;
 
+  bool _onEmergencyRelease(KeyEvent event) {
+    if (event is KeyDownEvent &&
+        event.logicalKey == LogicalKeyboardKey.escape) {
+      unawaited(_send('screenCancel', {}));
+      return true;
+    }
+    return false;
+  }
+
   @override
   void initState() {
     super.initState();
+    HardwareKeyboard.instance.addHandler(_onEmergencyRelease);
     _refresh();
-    _poll = Timer.periodic(const Duration(milliseconds: 70), (_) => _refresh());
+    // Render fresh native/GDI frames at up to ~12.5 Hz. _polling prevents
+    // overlapping IPC and the 3-second timeout still applies.
+    _poll = Timer.periodic(const Duration(milliseconds: 80), (_) => _refresh());
   }
 
   Future<void> _refresh() async {
@@ -48,7 +60,7 @@ class _ScreenWindowState extends State<ScreenWindow> {
       final state = await _host.invokeMethod<Map<dynamic, dynamic>>(
         'screenState',
         {'id': widget.arguments.monitorId, 'revision': _revision},
-      );
+      ).timeout(const Duration(seconds: 3));
       if (!mounted || state == null) return;
       final info = state['monitor'] as Map<dynamic, dynamic>?;
       final monitor = info == null
@@ -77,11 +89,20 @@ class _ScreenWindowState extends State<ScreenWindow> {
       final data = state['data'] as Uint8List?;
       ui.Image? nextFrame = revision == null ? null : oldFrame;
       if (data != null) {
+        final width = state['width'] as int;
+        final height = state['height'] as int;
+        // Refuse malformed or unexpectedly huge frames before GPU decode.
+        if (width <= 0 ||
+            height <= 0 ||
+            data.lengthInBytes != width * height * 4 ||
+            data.lengthInBytes > 12 * 1024 * 1024) {
+          throw StateError('Invalid captured frame size');
+        }
         final image = Completer<ui.Image>();
         ui.decodeImageFromPixels(
           data,
-          state['width'] as int,
-          state['height'] as int,
+          width,
+          height,
           ui.PixelFormat.bgra8888,
           image.complete,
         );
@@ -99,19 +120,33 @@ class _ScreenWindowState extends State<ScreenWindow> {
         _revision = revision;
         _frame = nextFrame;
       });
-      if (!identical(nextFrame, oldFrame)) oldFrame?.dispose();
+      if (!identical(nextFrame, oldFrame)) _retireFrame(oldFrame);
     } on WindowChannelException {
-      if (mounted && _issue != '设备窗口已断开连接') {
-        setState(() {
-          _issue = '设备窗口已断开连接';
-          _revision = null;
-          _frame?.dispose();
-          _frame = null;
-        });
-      }
+      _recordRefreshFailure('设备窗口已断开连接');
+    } catch (_) {
+      // A bad platform reply or image decode must not become an uncaught
+      // asynchronous exception that leaves the whole Flutter window blank.
+      _recordRefreshFailure('画面通信或解码异常，请暂停实时画面');
     } finally {
       _polling = false;
     }
+  }
+
+  void _retireFrame(ui.Image? previous) {
+    if (previous == null) return;
+    // RawImage may still reference the old frame during the current paint.
+    WidgetsBinding.instance.addPostFrameCallback((_) => previous.dispose());
+  }
+
+  void _recordRefreshFailure(String message) {
+    if (!mounted || _issue == message) return;
+    final previous = _frame;
+    setState(() {
+      _issue = message;
+      _revision = null;
+      _frame = null;
+    });
+    _retireFrame(previous);
   }
 
   Future<void> _send(String method, Map<String, Object> args) async {
@@ -130,8 +165,11 @@ class _ScreenWindowState extends State<ScreenWindow> {
 
   @override
   void dispose() {
+    HardwareKeyboard.instance.removeHandler(_onEmergencyRelease);
     _poll?.cancel();
-    _frame?.dispose();
+    // Release any held input AND re-enable dashboard thumbnail decoding.
+    unawaited(_send('screenClosed', {}));
+    _retireFrame(_frame);
     super.dispose();
   }
 
@@ -149,6 +187,18 @@ class _ScreenWindowState extends State<ScreenWindow> {
         : MonitorSurface(
             monitor: monitor,
             enabled: true,
+            onPress: (point, buttons) => _send('screenPress', {
+              'point': [point.x, point.y],
+              'buttons': buttons,
+            }),
+            onDrag: (point) => _send('screenDrag', {
+              'point': [point.x, point.y],
+            }),
+            onRelease: (point) => _send('screenRelease', {
+              'point': [point.x, point.y],
+            }),
+            onCancel: () => _send('screenCancel', {}),
+            onKeepAlive: () => _send('screenKeepAlive', {}),
             onAction: (points, buttons) => _send('screenAction', {
               'points': [
                 for (final p in points) [p.x, p.y],

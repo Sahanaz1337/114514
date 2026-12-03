@@ -16,6 +16,42 @@ import 'package:shared_preferences/shared_preferences.dart';
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
 
+  testWidgets('Ctrl+Shift+L toggles capture without changing the M3 layout', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1280, 850);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final displays = _SafetyShortcutPreview();
+    await tester.pumpWidget(
+      MaterialDualScreenApp(
+        displays: displays,
+        onOpen: (_, _) async {},
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byType(GlassButton), findsNWidgets(2));
+    expect(displays.liveCaptureEnabled, isFalse);
+
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.keyL);
+    await tester.pump();
+    expect(displays.liveCaptureEnabled, isTrue);
+
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.keyL);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.keyL);
+    await tester.pump();
+    expect(displays.liveCaptureEnabled, isFalse);
+
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.keyL);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('Device home renders without running Windows FFI', (
     tester,
   ) async {
@@ -111,7 +147,7 @@ void main() {
       expect(find.byType(MonitorSurface), findsNothing);
 
       issue = null;
-      await tester.pump(const Duration(milliseconds: 80));
+      await tester.pump(const Duration(milliseconds: 240));
       await tester.pump();
       expect(unavailable, findsNothing);
       expect(find.byType(MonitorSurface), findsOneWidget);
@@ -279,6 +315,9 @@ void main() {
       switch (call.method) {
         case 'isMaximized':
           return maximized;
+        case 'isFullScreen':
+          // The Windows drag handler checks full-screen state before dragging.
+          return false;
         case 'maximize':
           maximized = true;
         case 'unmaximize':
@@ -328,4 +367,17 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
   });
+}
+
+class _SafetyShortcutPreview extends PreviewDisplayController {
+  bool _live = false;
+
+  @override
+  bool get liveCaptureEnabled => _live;
+
+  @override
+  void setLiveCaptureEnabled(bool value) {
+    _live = value;
+    notifyListeners();
+  }
 }

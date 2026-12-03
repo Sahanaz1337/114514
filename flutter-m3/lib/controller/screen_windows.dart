@@ -58,10 +58,18 @@ class ScreenWindows {
   Future<dynamic> handle(MethodCall call) async {
     final args = call.arguments as Map<dynamic, dynamic>;
     final id = args['id'] as String;
+    if (call.method == 'screenClosed') {
+      displays.markInteractiveWindow(id, false);
+      await displays.cancelGesture();
+      return null;
+    }
+    if (call.method == 'screenState') {
+      displays.markInteractiveWindow(id, true);
+    }
     final monitor = displays.monitors
         .where((entry) => entry.id == id && !entry.primary)
         .firstOrNull;
-    final paused = displays.pausedIds.contains(id);
+    final paused = !displays.liveCaptureEnabled || displays.pausedIds.contains(id);
     if (call.method == 'screenState') {
       final frame =
           paused || monitor == null ? null : displays.captureFrameFor(id);
@@ -78,6 +86,17 @@ class ScreenWindows {
         },
       };
     }
+    // Release is unconditional: losing the monitor or pausing live capture
+    // must never leave the real Windows left button held down.
+    if (call.method == 'screenCancel' ||
+        (call.method == 'screenRelease' && (monitor == null || paused))) {
+      await displays.cancelGesture();
+      return null;
+    }
+    if (call.method == 'screenKeepAlive') {
+      displays.keepGestureAlive();
+      return null;
+    }
     if (monitor == null || paused) {
       throw PlatformException(code: 'unavailable', message: '当前屏幕无法操作');
     }
@@ -91,6 +110,13 @@ class ScreenWindows {
     }
 
     switch (call.method) {
+      case 'screenPress':
+        await displays.press(readPoint(args['point'] as List<dynamic>),
+            args['buttons'] as int);
+      case 'screenDrag':
+        await displays.drag(readPoint(args['point'] as List<dynamic>));
+      case 'screenRelease':
+        await displays.release(readPoint(args['point'] as List<dynamic>));
       case 'screenAction':
         final points = (args['points'] as List<dynamic>).cast<List<dynamic>>();
         await displays.action(
