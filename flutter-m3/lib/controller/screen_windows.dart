@@ -78,6 +78,9 @@ class ScreenWindows {
         'paused': paused,
         'issue': displays.issueFor(id),
         'preview': displays.isPreview,
+        // Child preview selects safe release-to-replay or experimental live
+        // WM_MOUSE* without changing layout or adding another Windows cursor.
+        'liveMessageMode': displays.virtualMessageInputEnabled,
         'revision': frame?.revision,
         if (frame != null && frame.revision != args['revision']) ...{
           'width': frame.width,
