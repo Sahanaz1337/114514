@@ -123,7 +123,7 @@ void main() {
     expect(fake.moves, [(31, 'HDMI')]);
   });
 
-  test('A rejected external move is attempted only once'), () {
+  test('A rejected external move is attempted only once', () {
     final fake = FakeWindowBackend()..allowMove = false;
     final router = WindowRouter(fake, () => [primary, secondary])..start();
     addTearDown(router.dispose);
