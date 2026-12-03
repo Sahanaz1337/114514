@@ -73,6 +73,11 @@ class ScreenWindows {
     if (call.method == 'screenState') {
       final frame =
           paused || monitor == null ? null : displays.captureFrameFor(id);
+      if (frame != null && frame.revision != args['revision']) {
+        // Pace the capture worker at the child preview's consumption rate,
+        // rather than regenerating huge BGRA frames on the main isolate.
+        displays.markInteractiveFrameDelivered(id, frame.revision);
+      }
       return {
         'monitor': monitor?.toMessage(),
         'paused': paused,
