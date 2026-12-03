@@ -18,3 +18,9 @@ mod frame;
 
 #[cfg(target_os = "windows")]
 pub use frame::*;
+
+#[cfg(target_os = "windows")]
+mod drag;
+
+#[cfg(target_os = "windows")]
+pub use drag::*;
