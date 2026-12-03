@@ -150,6 +150,7 @@ void _captureWorkerEntry(SendPort toMain) {
   final observedCaptureMs = <String, int>{};
   final sentFrames = <String, int>{};
   final suppressedByAck = <String, int>{};
+  final nativeSharedFrames = <String, int>{};
   final changes = FrameChangeFilter();
   var displays = <MonitorInfo>[];
   var pausedIds = <String>{};
@@ -216,6 +217,7 @@ void _captureWorkerEntry(SendPort toMain) {
         final count = sentFrames[m.id] ?? 0;
         final drops = suppressedByAck[m.id] ?? 0;
         final ms = observedCaptureMs[m.id] ?? 0;
+        final nativeCount = nativeSharedFrames[m.id] ?? 0;
         final backend = sessions[m.id] is DxgiCaptureSession ? 'DXGI' : 'GDI';
         final resolution = sessions[m.id];
         final size = resolution == null
@@ -225,7 +227,7 @@ void _captureWorkerEntry(SendPort toMain) {
         final avgMs = count == 0 ? '0.0' : (ms / count).toStringAsFixed(1);
         rows.add('${now.toIso8601String()} | ${m.id} | $backend | '
             '$size | sent_fps=$fps | capture_avg_ms=$avgMs | '
-            'ack_blocked=$drops | '
+            'ack_blocked=$drops | native_shared_frames=$nativeCount | '
             'active=${now.millisecondsSinceEpoch < (interactiveUntilMs[m.id] ?? 0)}');
       }
       if (rows.isNotEmpty) {
@@ -240,6 +242,7 @@ void _captureWorkerEntry(SendPort toMain) {
       observedCaptureMs.clear();
       sentFrames.clear();
       suppressedByAck.clear();
+      nativeSharedFrames.clear();
     }
   }
   final performanceTimer = Timer.periodic(
@@ -324,6 +327,8 @@ void _captureWorkerEntry(SendPort toMain) {
               session.nativePixels, session.width, session.height,
             );
             if (sequence > 0) {
+              nativeSharedFrames[m.id] =
+                  (nativeSharedFrames[m.id] ?? 0) + 1;
               awaitingAck.add(m.id);
               toMain.send([
                 'shared_frame', m.id, session.width, session.height,
