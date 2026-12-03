@@ -32,6 +32,8 @@ class _ScreenWindowState extends State<ScreenWindow> {
   ui.Image? _frame;
   bool _paused = false;
   bool _preview = false;
+  // Default is safe local drag replay; live PostMessage is opt-in.
+  bool _liveMessageMode = false;
   String? _issue;
 
   bool _onEmergencyRelease(KeyEvent event) {
@@ -75,11 +77,13 @@ class _ScreenWindowState extends State<ScreenWindow> {
             );
       final paused = state['paused'] as bool;
       final preview = state['preview'] as bool;
+      final liveMessageMode = state['liveMessageMode'] as bool? ?? false;
       final issue = state['issue'] as String?;
       final revision = state['revision'] as int?;
       if (monitor == _monitor &&
           paused == _paused &&
           preview == _preview &&
+          liveMessageMode == _liveMessageMode &&
           issue == _issue &&
           revision == _revision) {
         return;
@@ -116,6 +120,7 @@ class _ScreenWindowState extends State<ScreenWindow> {
         _monitor = monitor;
         _paused = paused;
         _preview = preview;
+        _liveMessageMode = liveMessageMode;
         _issue = issue;
         _revision = revision;
         _frame = nextFrame;
@@ -187,18 +192,19 @@ class _ScreenWindowState extends State<ScreenWindow> {
         : MonitorSurface(
             monitor: monitor,
             enabled: true,
-            onPress: (point, buttons) => _send('screenPress', {
+            onPress: !_liveMessageMode ? null : (point, buttons) => _send('screenPress', {
               'point': [point.x, point.y],
               'buttons': buttons,
             }),
-            onDrag: (point) => _send('screenDrag', {
+            onDrag: !_liveMessageMode ? null : (point) => _send('screenDrag', {
               'point': [point.x, point.y],
             }),
-            onRelease: (point) => _send('screenRelease', {
+            onRelease: !_liveMessageMode ? null : (point) => _send('screenRelease', {
               'point': [point.x, point.y],
             }),
             onCancel: () => _send('screenCancel', {}),
-            onKeepAlive: () => _send('screenKeepAlive', {}),
+            onKeepAlive: !_liveMessageMode ? null
+                : () => _send('screenKeepAlive', {}),
             onAction: (points, buttons) => _send('screenAction', {
               'points': [
                 for (final p in points) [p.x, p.y],
