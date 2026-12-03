@@ -1,3 +1,18 @@
+# SpanPilot v0.7.0 — Rust 原生路由 + 窗口标题栏拖动 + 共享画面传输
+
+**最新实验性修复（2026-12-03）。此段优先于下方 v0.6.x 的历史策略。**
+
+前版 v0.6.2 仍然在控制台启动时迁移已打开的旧窗口；且 SendInput 跳动真实系统鼠标、WM_MOUSE 伪造消息和 Flutter BGRA 大字节数组跨窗口传输，无法满足用户的实际体验。v0.7 改为：
+- **只有 SpanPilot 启动以后才创建的进程**才会自动搬迁到扩展屏。旧软件（含托盘恢复、重建 HWND）、用户手动移回主屏、重启路由都不会再次被抢走。
+- 必须存在 `spanpilot_core.dll`，由无额外 crates 的 Rust/MSVC 构建；缺 DLL 则禁用自动迁移，不再调用有误搬历史的 Dart 算法。
+- 独立 Rust 在主屏虚拟指针拖动正常 Windows 标题栏时用 `HTCAPTION + SetWindowPos` 实时移动软件窗口，**不搬走真实鼠标**。应用内容交互只能兼容回放或实验 WM_MOUSE 模式，**不承诺无驱动的第二个真实系统光标**。
+- 活跃扩展屏预览从 Rust 本地共享 BGRA 映射取帧，跨 Flutter 窗口只传通道名/版本/尺寸，减少大量 MethodChannel 像素复制；仍非 D3D11→Flutter GPU 原生 Texture 零拷贝。
+- 构建必须有 `[PASS] SPANPILOT_RUST_ROUTER_SHARED_FRAME_INCLUDED`，而 `RUST_DXGI_DLL_INCLUDED` 是可选的 DXGI 证据。Rust 编译、Flutter 测试与 HDMI 实机验收**尚未通过**，PR 保持 Draft，不进 main。
+
+**完整设计、单条 PowerShell 5.1 构筑及日志解释：** [RUST_NATIVE_ARCHITECTURE_v070.md](RUST_NATIVE_ARCHITECTURE_v070.md)。
+
+---
+
 # v0.6.2 稳定性候选：窗口一次性迁移、鼠标安全操作、图像 IPC 背压
 
 **目标：修复反馈中的“还是卡、虚拟鼠标坏了、旧软件重新呼出仍被强行搬到扩展屏”。保持 PR #1 的 Material 3 主界面布局、字体、卡片、玻璃收藏按钮和窗口控制位置不变。**
