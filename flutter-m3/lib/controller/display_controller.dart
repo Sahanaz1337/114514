@@ -5,6 +5,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/foundation.dart';
 import '../core/monitor.dart';
 import '../native/capture_worker.dart';
+import '../native/child_frame_gate.dart';
 import '../native/win32_api.dart';
 import '../native/window_routing_service.dart';
 import '../native/windows_input_worker.dart';
@@ -22,6 +23,9 @@ class DisplayController extends DisplayModel {
   Timer? _screenPoll;
   final Map<String, ui.Image> _frames = {};
   final Map<String, ScreenFrame> _captureFrames = {};
+  // At most one native frame may be outstanding for a live child. Wait for
+  // its screenState request before asking the capture isolate for more pixels.
+  final ChildFrameGate _childFrameGate = ChildFrameGate();
   final Map<String, int> _childPreviewActiveUntil = {};
   final Map<String, int> _childPriorityPulseMs = {};
   int _frameRevision = 0;
@@ -53,7 +57,9 @@ class DisplayController extends DisplayModel {
   // The previous 4 FPS default was visibly laggy; safe capture stays opt-in.
   int _fps = 16;
   bool _highQuality = true;
-  bool _virtualMessageInputEnabled = true;
+  // Safe default: keep the preview cursor local; replay clicks/drag after up.
+  // Live WM_MOUSE* messages are opt-in because some desktop apps ignore them.
+  bool _virtualMessageInputEnabled = false;
   PreviewLayout _layout = PreviewLayout.overview;
   // Windows exposes one shared cursor. Queue gestures so a second click cannot
   // interleave with a previous delayed cursor restoration / drag replay.
@@ -83,8 +89,32 @@ class DisplayController extends DisplayModel {
       _childPreviewActiveUntil.remove(monitorId);
       _childPriorityPulseMs.remove(monitorId);
       _worker?.markInteractiveMonitor(monitorId, false);
+      _releasePendingChildFrame(monitorId);
     }
   }
+
+  @override
+  void markInteractiveFrameDelivered(String monitorId, int revision) {
+    if (_childFrameGate.delivered(monitorId, revision)) {
+      _worker?.acknowledge(monitorId);
+    }
+  }
+
+  void _releasePendingChildFrame(String id) {
+    if (_childFrameGate.release(id)) {
+      _worker?.acknowledge(id);
+    }
+  }
+
+  void _releaseStaleChildFrames() {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    // A child may close/crash while decoding. Recover without leaving the
+    // capture isolate permanently blocked by an abandoned frame.
+    for (final id in _childFrameGate.expired(now)) {
+      _releasePendingChildFrame(id);
+    }
+  }
+
   @override
   String? issueFor(String id) => _errors[id];
   @override
@@ -164,6 +194,7 @@ class DisplayController extends DisplayModel {
       _configureCapture();
       _screenPoll = Timer.periodic(const Duration(seconds: 2), (_) {
         if (_closed) return;
+        _releaseStaleChildFrames();
         _refreshMonitors();
         _updateProtection();
       });
@@ -256,11 +287,47 @@ class DisplayController extends DisplayModel {
     if (_closed || !_liveCaptureEnabled) {
       if (event is CaptureFrame) {
         _worker?.acknowledge(event.monitorId);
+      } else if (event is CaptureSharedFrame) {
+        _worker?.acknowledge(event.monitorId);
       }
       return;
     }
     switch (event) {
+      case CaptureSharedFrame(
+          :final monitorId,
+          :final width,
+          :final height,
+          :final channelName,
+          :final sequence,
+        ):
+        if (!_monitors.any((m) => m.id == monitorId) ||
+            _paused.contains(monitorId)) {
+          _worker?.acknowledge(monitorId);
+          return;
+        }
+        if (width <= 0 || height <= 0 ||
+            width * height * 4 > 1920 * 1080 * 4) {
+          _worker?.acknowledge(monitorId);
+          _errors[monitorId] = '原生共享画面尺寸无效';
+          notifyListeners();
+          return;
+        }
+        final revision = ++_frameRevision;
+        _captureFrames[monitorId] = (
+          revision: revision,
+          width: width,
+          height: height,
+          data: null,
+          sharedName: channelName,
+          nativeSequence: sequence,
+        );
+        _childFrameGate.hold(
+          monitorId, revision, DateTime.now().millisecondsSinceEpoch,
+        );
+        // Do not trigger a dashboard repaint or clone any BGRA bytes.
+        // The independent child polls screenState for the shared channel.
       case CaptureFailure(:final monitorId, :final message):
+        _childFrameGate.release(monitorId);
         _errors[monitorId] = message;
         notifyListeners();
       case CaptureFrame(:final monitorId, :final width, :final height, :final data):
@@ -284,12 +351,15 @@ class DisplayController extends DisplayModel {
           width: width,
           height: height,
           data: data,
+          sharedName: null,
+          nativeSequence: null,
         );
         final now = DateTime.now().millisecondsSinceEpoch;
         if (now < (_childPreviewActiveUntil[monitorId] ?? 0)) {
-          // A separate child already decodes this exact frame. Keep the
-          // dashboard's last thumbnail instead of decoding it twice.
-          _worker?.acknowledge(monitorId);
+          // Child preview decodes this frame. Do not keep generating BGRA
+          // buffers faster than the child window can request/decode them.
+          // Host returns ACK upon delivering this revision via screenState.
+          _childFrameGate.hold(monitorId, _frameRevision, now);
           return;
         }
         final previous = _lastThumbnailDecodeMs[monitorId];
@@ -393,7 +463,7 @@ class DisplayController extends DisplayModel {
       _windowRoutingEnabled = true;
       final routing = WindowRoutingService();
       _windowRouterService = routing;
-      unawaited(routing.start(_monitors).then((_) {
+      unawaited(routing.start(_monitors, routeExisting: false).then((_) {
         if (_closed || !identical(_windowRouterService, routing)) {
           routing.dispose();
         }
@@ -440,6 +510,7 @@ class DisplayController extends DisplayModel {
       _lastThumbnailDecodeMs.clear();
       _childPreviewActiveUntil.clear();
       _childPriorityPulseMs.clear();
+      _childFrameGate.clear();
       for (final monitor in _monitors) {
         _frameEpoch[monitor.id] = (_frameEpoch[monitor.id] ?? 0) + 1;
       }
@@ -561,6 +632,7 @@ class DisplayController extends DisplayModel {
     _lastThumbnailDecodeMs.clear();
     _childPreviewActiveUntil.clear();
     _childPriorityPulseMs.clear();
+    _childFrameGate.clear();
     super.dispose();
   }
 }

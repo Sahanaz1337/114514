@@ -1,5 +1,5 @@
 name: m3_dual_screen
-version: 0.6.1+6
+version: 0.7.0+8
 description: Flutter Material 3 Windows dual monitor preview and control, driver-free.
 publish_to: none
 

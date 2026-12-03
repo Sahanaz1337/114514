@@ -73,16 +73,26 @@ class ScreenWindows {
     if (call.method == 'screenState') {
       final frame =
           paused || monitor == null ? null : displays.captureFrameFor(id);
+      if (frame != null && frame.revision != args['revision']) {
+        // Pace the capture worker at the child preview's consumption rate,
+        // rather than regenerating huge BGRA frames on the main isolate.
+        displays.markInteractiveFrameDelivered(id, frame.revision);
+      }
       return {
         'monitor': monitor?.toMessage(),
         'paused': paused,
         'issue': displays.issueFor(id),
         'preview': displays.isPreview,
+        // Child preview selects safe release-to-replay or experimental live
+        // WM_MOUSE* without changing layout or adding another Windows cursor.
+        'liveMessageMode': displays.virtualMessageInputEnabled,
         'revision': frame?.revision,
         if (frame != null && frame.revision != args['revision']) ...{
           'width': frame.width,
           'height': frame.height,
-          'data': frame.data,
+          if (frame.data case final bytes?) 'data': bytes,
+          if (frame.sharedName case final name?) 'sharedName': name,
+          if (frame.nativeSequence case final seq?) 'nativeSequence': seq,
         },
       };
     }

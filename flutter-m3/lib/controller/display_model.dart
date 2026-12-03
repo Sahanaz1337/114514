@@ -6,7 +6,16 @@ import '../core/monitor.dart';
 
 enum PreviewLayout { overview, focus }
 
-typedef ScreenFrame = ({int revision, int width, int height, Uint8List data});
+// Only one of data/sharedName is populated. A shared frame's raw pixels
+// remain inside a Rust Windows mapping and never enter Flutter MethodChannel.
+typedef ScreenFrame = ({
+  int revision,
+  int width,
+  int height,
+  Uint8List? data,
+  String? sharedName,
+  int? nativeSequence,
+});
 
 abstract class DisplayModel extends ChangeNotifier {
   bool get isPreview => false;
@@ -28,7 +37,7 @@ abstract class DisplayModel extends ChangeNotifier {
   void setHighQuality(bool enabled) {}
   // A virtual pointer does not teleport the physical Windows cursor; not
   // every legacy program responds to posted WM_MOUSE messages.
-  bool get virtualMessageInputEnabled => true;
+  bool get virtualMessageInputEnabled => false;
   void setVirtualMessageInputEnabled(bool enabled) {}
   PreviewLayout get layout;
 
@@ -36,6 +45,9 @@ abstract class DisplayModel extends ChangeNotifier {
   ScreenFrame? captureFrameFor(String id) => null;
   // A separate interactive child should own frame decoding while it is open.
   void markInteractiveWindow(String monitorId, bool active) {}
+  // A child window asks for a specific raw BGRA revision. This gates the
+  // native worker until the child has actually requested the previous frame.
+  void markInteractiveFrameDelivered(String monitorId, int revision) {}
   String? issueFor(String id);
   Future<void> start();
   void chooseMonitor(String id);

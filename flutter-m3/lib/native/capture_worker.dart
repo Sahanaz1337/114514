@@ -7,6 +7,7 @@ import '../core/monitor.dart';
 import 'frame_change_filter.dart';
 import 'capture_source.dart';
 import 'dxgi_capture.dart';
+import 'native_frame_channel.dart';
 import 'win32_api.dart';
 
 sealed class CaptureEvent {}
@@ -17,6 +18,18 @@ class CaptureFrame extends CaptureEvent {
   final int width;
   final int height;
   final Uint8List data;
+}
+
+// Light-weight metadata only. The BGRA stays in a Rust Windows shared mapping.
+class CaptureSharedFrame extends CaptureEvent {
+  CaptureSharedFrame(
+    this.monitorId, this.width, this.height, this.channelName, this.sequence,
+  );
+  final String monitorId;
+  final int width;
+  final int height;
+  final String channelName;
+  final int sequence;
 }
 
 class CaptureFailure extends CaptureEvent {
@@ -63,6 +76,14 @@ class CaptureWorker {
           message[2] as int,
           message[3] as int,
           transferred.materialize().asUint8List(),
+        ));
+      } else if (message[0] == 'shared_frame' && message.length == 6) {
+        _events.add(CaptureSharedFrame(
+          message[1] as String,
+          message[2] as int,
+          message[3] as int,
+          message[4] as String,
+          message[5] as int,
         ));
       } else if (message[0] == 'error' && message.length >= 3) {
         _events.add(CaptureFailure(message[1] as String, message[2] as String));
@@ -117,6 +138,10 @@ void _captureWorkerEntry(SendPort toMain) {
   final commands = ReceivePort();
   final win = Win32Api();
   final sessions = <String, CaptureSource>{};
+  final shares = <String, NativeFrameChannel>{};
+  final sharedUnavailable = <String>{};
+  final runToken = DateTime.now().microsecondsSinceEpoch.toRadixString(16);
+  var nextChannel = 0;
   final dxgiRetryAfter = <String, int>{};
   var highQuality = true;
   final awaitingAck = <String>{};
@@ -125,6 +150,7 @@ void _captureWorkerEntry(SendPort toMain) {
   final observedCaptureMs = <String, int>{};
   final sentFrames = <String, int>{};
   final suppressedByAck = <String, int>{};
+  final nativeSharedFrames = <String, int>{};
   final changes = FrameChangeFilter();
   var displays = <MonitorInfo>[];
   var pausedIds = <String>{};
@@ -137,6 +163,25 @@ void _captureWorkerEntry(SendPort toMain) {
       session.dispose();
     }
     sessions.clear();
+    for (final channel in shares.values) {
+      channel.dispose();
+    }
+    shares.clear();
+    sharedUnavailable.clear();
+  }
+
+  NativeFrameChannel? channelFor(String monitorId) {
+    if (sharedUnavailable.contains(monitorId)) return null;
+    final existing = shares[monitorId];
+    if (existing != null) return existing;
+    final name = 'Local\\SpanPilotFrame_${pid}_${runToken}_${nextChannel++}';
+    final channel = NativeFrameChannel.createWriter(name);
+    if (channel == null) {
+      sharedUnavailable.add(monitorId);
+      return null;
+    }
+    shares[monitorId] = channel;
+    return channel;
   }
 
   void recordBackend(String monitorId, String backend, int width, int height) {
@@ -172,6 +217,7 @@ void _captureWorkerEntry(SendPort toMain) {
         final count = sentFrames[m.id] ?? 0;
         final drops = suppressedByAck[m.id] ?? 0;
         final ms = observedCaptureMs[m.id] ?? 0;
+        final nativeCount = nativeSharedFrames[m.id] ?? 0;
         final backend = sessions[m.id] is DxgiCaptureSession ? 'DXGI' : 'GDI';
         final resolution = sessions[m.id];
         final size = resolution == null
@@ -181,7 +227,7 @@ void _captureWorkerEntry(SendPort toMain) {
         final avgMs = count == 0 ? '0.0' : (ms / count).toStringAsFixed(1);
         rows.add('${now.toIso8601String()} | ${m.id} | $backend | '
             '$size | sent_fps=$fps | capture_avg_ms=$avgMs | '
-            'ack_blocked=$drops | '
+            'ack_blocked=$drops | native_shared_frames=$nativeCount | '
             'active=${now.millisecondsSinceEpoch < (interactiveUntilMs[m.id] ?? 0)}');
       }
       if (rows.isNotEmpty) {
@@ -196,6 +242,7 @@ void _captureWorkerEntry(SendPort toMain) {
       observedCaptureMs.clear();
       sentFrames.clear();
       suppressedByAck.clear();
+      nativeSharedFrames.clear();
     }
   }
   final performanceTimer = Timer.periodic(
@@ -271,6 +318,28 @@ void _captureWorkerEntry(SendPort toMain) {
         observedCaptureMs[m.id] =
             (observedCaptureMs[m.id] ?? 0) + measured.elapsedMilliseconds;
         sentFrames[m.id] = (sentFrames[m.id] ?? 0) + 1;
+        // Only an ACTIVE child uses the native mapping. Home thumbnails
+        // remain low-rate Dart frames and preserve existing card rendering.
+        if (interactive) {
+          final channel = channelFor(m.id);
+          if (channel != null) {
+            final sequence = channel.publish(
+              session.nativePixels, session.width, session.height,
+            );
+            if (sequence > 0) {
+              nativeSharedFrames[m.id] =
+                  (nativeSharedFrames[m.id] ?? 0) + 1;
+              awaitingAck.add(m.id);
+              toMain.send([
+                'shared_frame', m.id, session.width, session.height,
+                channel.name, sequence,
+              ]);
+              continue;
+            }
+          }
+        }
+        // Fall back to original IPC if native mapping cannot open. This is
+        // intentionally logged by the capture QA metrics as a slow path.
         awaitingAck.add(m.id);
         toMain.send([
           'frame', m.id, session.width, session.height,
@@ -356,6 +425,8 @@ void _captureWorkerEntry(SendPort toMain) {
       if (qualityChanged || nextPaused.contains(id) || nextById[id] == null ||
           currentById[id] != nextById[id]) {
         sessions.remove(id)?.dispose();
+        shares.remove(id)?.dispose();
+        sharedUnavailable.remove(id);
         changes.forget(id);
         dxgiRetryAfter.remove(id);
         lastCaptureMs.remove(id);

@@ -510,10 +510,15 @@ class Win32Api {
         }
       }
     } finally {
-      if (buttonHeld) {
-        _mouseEvent(up);
+      try {
+        if (buttonHeld) {
+          _mouseEvent(up);
+        }
+      } finally {
+        // If SendInput rejects the UP (e.g. UIPI), still restore the one
+        // physical system cursor instead of leaving it on the HDMI screen.
+        await _restoreCursor(original, finalPoint);
       }
-      await _restoreCursor(original, finalPoint);
     }
   }
 
@@ -604,6 +609,8 @@ class Win32GdiCaptureSession implements CaptureSource {
   int bitmap = 0;
   int oldBitmap = 0;
   late final Pointer<Uint8> pixels;
+  @override
+  Pointer<Uint8> get nativePixels => pixels;
   bool disposed = false;
 
   @override

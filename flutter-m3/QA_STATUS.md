@@ -1,3 +1,55 @@
+# QA：SpanPilot v0.7.0 Rust 原生后端（2026-12-03）
+
+| 项目 | 源码状态 | Windows 实际验证 |
+|---|---|---|
+| 旧 PID 永不自动迁移（含重启、托盘恢复、重建 HWND） | Rust GetProcessTimes 创建时间戳判定；旧 Dart 路由不再用于运行时 | NOT RUN |
+| 仅 SpanPilot 启动后创建的新进程移动一次 | Rust `sp_router_poll`，进程时间 + 普通 HWND 资格过滤 + 单次 SetWindowPos | NOT RUN |
+| 自身窗口防误迁移 | 当前 PID + 完整 EXE 路径/文件名检查 | NOT RUN |
+| Cargo 缺失或 core DLL 缺失不冒充功能成功 | PowerShell Rust 必须编译并打包；Dart 缺 DLL 关闭自动路由 | SOURCE PASS / HOST NOT RUN |
+| 鼠标主屏按下后不瞬移系统指针 | Rust titlebar WM_NCHITTEST + SetWindowPos，其他操作本地缓存后回放 | NOT RUN |
+| 兼容模式清理及 Esc | Win32 UI/worker 取消路径保留，Rust drag 释放状态 | NOT RUN |
+| Windows 原生共享 BGRA 帧 | Rust FileMapping/Mutex，主捕获 isolate 同步发布，子 Flutter engine 直接读取 | SOURCE PASS / HOST NOT RUN |
+| 原 BGRA Flutter Engine→Engine 数 MB IPC | 活跃子预览不再通过 MethodChannel 传完整字节数组（失败有慢路径回退） | SOURCE PASS / HOST NOT RUN |
+| Rust Windows mapping 测试 | cargo test 包括 create/write/read/close、名字边界、1080p 容量 | TEST ADDED / NOT RUN |
+| Rust 旧进程及标题栏测试 | cargo test 包含时间界限、负坐标和窗口边缘保护 | TEST ADDED / NOT RUN |
+| Flutter analyze / flutter test / Windows Release | 必须运行 `build-and-run-m3.cmd`；未提供主机回执 | NOT RUN |
+| Rust Core Cargo x64 MSVC | std-only 新 crate，构建 required | NOT RUN |
+| 原 Rust DXGI DLL / GPU provider | 仍是独立可选 crate；查看 RUST_DXGI_DLL_INCLUDED | NOT RUN |
+| GDI 和 Flutter CPU→GPU image decode | 仍可能占 CPU/GPU，不能宣称 60 FPS | NOT OPTIMIZED TO ZERO-COPY |
+| 实机 HDMI / MobaXterm / 30分钟长按/新旧窗口 | Windows 主机必须验证 | NOT RUN |
+| M3 原 UI | dashboard、主题、卡片、sidebar、chrome 不在本轮改动 | SOURCE COMPARE PENDING |
+| 合并 main | draft QA 门禁，不覆盖稳定 main | BLOCKED UNTIL QA |
+
+**运行时诊断：** `%LOCALAPPDATA%\DualScreenStudio\native-router.log`（old_pid_skipped/new_windows_moved/own_windows_recovered）；
+`capture-performance.log`（native_shared_frames/sent_fps/capture_avg_ms/ack_blocked）；
+`capture-backend.log`（RUST_DXGI/GDI_FALLBACK/GDI_BALANCED）。
+
+**准确边界：** Windows 只有一套系统真实光标。Rust 可以可靠控制普通 HWND 位置和标题栏拖动，却不能无驱动、无注入地制造适用于所有软件的实时第二鼠标。原生 BGRA 映射减轻了 Flutter 多窗口 IPC，但 GPU readback 与 ui.Image 解码仍存在；Windows Flutter ExternalTexture+D3D11 shared GPU surface 是后续真正消除这部分复制的方向。
+
+---
+
+# QA 门槛：v0.6.2 反馈专项修复（2026-12-03）
+
+| 验收项 | 本轮代码 | 是否已在 Windows 实机通过 |
+|---|---|---|
+| 启动时旧的可见窗口只自动迁移一次 | WindowRouter 每 HWND 第一次只尝试一次 | 未验收 |
+| 用户手动把窗口移回主屏时不抢回 | 外部路由命中后立即标记完成 | 未验收 |
+| Ctrl+Shift+R 暂停恢复不重新迁移旧窗口 | routeExisting:false 跨 isolate 传递 | 未验收 |
+| 新启动真正不同 PID 的应用进入扩展屏 | 新 PID 首次可见窗口继续路由 | 未验收 |
+| 默认鼠标在主屏预览里保持可移动 | 默认安全模式不在 PointerDown 传送真实 Windows 光标 | 未验收 |
+| 普通点击和拖拽在松开时执行 | 非实时安全回放，Win32 输入后台 isolate | 未验收 |
+| 实验性即时 WM_MOUSE 模式 | Ctrl+Shift+M 显式选择；依赖目标窗口支持 | 未验收 |
+| 物理光标发生输入错误时仍恢复 | clickOrDrag 使用嵌套 finally | 未验收 |
+| 对操作子窗口的 BGRA 生产按消费速率限流 | ChildFrameGate ACK / 2.2 秒异常恢复 | 未验收 |
+| 原 M3 主界面布局和 LiquidGlass 外观 | 不修改主页面、主题或收藏卡片 | 哈希待复核 |
+| Rust DXGI 是否真实启用 | 保留 RUST_DXGI_DLL_INCLUDED 与 capture-backend.log | 未验收 |
+| Flutter analyze/test、Windows x64 Release | Windows 需要执行、不能冒充 PASS | 未验收 |
+| 长时 30 分钟 HDMI、MobaXterm、原生鼠标以及 GC/GPU 压力 | 未执行 | 未验收 |
+
+结论：本次是可验证的稳定性候选分支，**不是已经完成实机验收的发行版**。默认安全回放的拖拽目标只有在松键后响应；如果用户要求真正独立的硬件级第二鼠标且所有 Windows 程序实时拖拽，当前零驱动/零注入的架构不能保证。
+
+---
+
 # QA：v0.6.1 鼠标拖动 / 新旧窗口判定 / 截图卡顿（2026-12-02）
 
 | 验收维度 | 状态 | 证据/限制 |

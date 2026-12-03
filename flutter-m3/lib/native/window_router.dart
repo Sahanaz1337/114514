@@ -48,7 +48,6 @@ class WindowRouter {
   final List<MonitorInfo> Function() monitors;
   // Stable (PID, HWND) histories survive minimize/restore and manual moves.
   final _completed = <(int, int)>{};
-  final _attempts = <(int, int), int>{};
   final _routableHandles = <int>{};
   final _seenProcessIds = <int>{};
   final _lastOwnMoveTick = <int, int>{};
@@ -62,10 +61,12 @@ class WindowRouter {
   /// Move ordinary windows that were already visible ONCE at startup.
   /// After that, re-showing/recreating a window of a preexisting process must
   /// not be interpreted as a newly started application.
-  void start() {
+  void start({bool routeExisting = true}) {
     if (_timer != null) return;
     final initiallyVisible = backend.windows();
-    _routableHandles.addAll(initiallyVisible.map((w) => w.handle));
+    if (routeExisting) {
+      _routableHandles.addAll(initiallyVisible.map((w) => w.handle));
+    }
     _seenProcessIds.addAll(backend.existingProcessIds());
     _seenProcessIds.addAll(initiallyVisible.map((w) => w.processId));
     _initialized = true;
@@ -130,15 +131,11 @@ class WindowRouter {
           _completed.add(identity);
           continue;
         }
-        final tried = _attempts[identity] ?? 0;
-        if (tried >= 3) {
-          // Don't continually fight the target application's own placement.
-          _completed.add(identity);
-          continue;
-        }
-        _attempts[identity] = tried + 1;
-        // A queued SetWindowPos is not proof that the target actually moved;
-        // verify destination on the next scan before marking complete.
+        // Move each external HWND at most ONCE. SetWindowPos is asynchronous:
+        // retrying while Windows has not applied the first request can cause
+        // constant jumping, and will steal user-moved windows back to HDMI.
+        // Failed requests are left in place until explicitly acted on by user.
+        _completed.add(identity);
         foreignMovesThisScan++;
         backend.move(window, extension);
       }
@@ -154,7 +151,6 @@ class WindowRouter {
     _timer?.cancel();
     _timer = null;
     _initialized = false;
-    _attempts.clear();
     _completed.clear();
     _routableHandles.clear();
     _seenProcessIds.clear();

@@ -123,7 +123,7 @@ void main() {
     expect(fake.moves, [(31, 'HDMI')]);
   });
 
-  test('Do not fight programs that reject three positioning attempts', () {
+  test('A rejected external move is attempted only once', () {
     final fake = FakeWindowBackend()..allowMove = false;
     final router = WindowRouter(fake, () => [primary, secondary])..start();
     addTearDown(router.dispose);
@@ -131,7 +131,7 @@ void main() {
     for (var i = 0; i < 6; i++) {
       router.scan();
     }
-    expect(fake.moves, [(32, 'HDMI'), (32, 'HDMI'), (32, 'HDMI')]);
+    expect(fake.moves, [(32, 'HDMI')]);
   });
 
   test('Containment permits native maximized window borders only', () {
@@ -188,6 +188,20 @@ void main() {
     expect(fake.moves.length, 7);
   });
 
+  test('A user moving a window back before the next scan is respected', () {
+    final fake = FakeWindowBackend()
+      ..add(20, 222, const DesktopRect(100, 100, 800, 600));
+    final router = WindowRouter(fake, () => [primary, secondary])..start();
+    addTearDown(router.dispose);
+    expect(fake.moves, [(20, 'HDMI')]);
+    // User instantly moves it back before the router observes the extension.
+    fake.add(20, 222, const DesktopRect(400, 200, 1100, 700));
+    for (var i = 0; i < 6; i++) {
+      router.scan();
+    }
+    expect(fake.moves, [(20, 'HDMI')]);
+  });
+
   test('Re-showing an older HWND never re-routes it after manual move', () {
     final fake = FakeWindowBackend()
       ..add(10, 42, const DesktopRect(80, 80, 900, 680))
@@ -221,6 +235,23 @@ void main() {
     fake.add(30, 888, const DesktopRect(200, 200, 1000, 800));
     router.scan();
     expect(fake.moves, [(20, 'HDMI')]);
+  });
+
+  test('resuming router does not relocate existing foreground windows', () {
+    final fake = FakeWindowBackend()
+      ..add(10, 42, const DesktopRect(50, 50, 800, 600))
+      ..add(55, 900, const DesktopRect(200, 200, 900, 650));
+    final router = WindowRouter(fake, () => [primary, secondary])
+      ..start(routeExisting: false);
+    addTearDown(router.dispose);
+    expect(fake.moves, isEmpty);
+    router.scan();
+    expect(fake.moves, isEmpty);
+
+    // A genuinely fresh PID is still relocated once.
+    fake.add(65, 901, const DesktopRect(300, 300, 1000, 700));
+    router.scan();
+    expect(fake.moves, [(65, 'HDMI')]);
   });
 
   test('Failed own-window moves are retried with a bounded backoff', () {

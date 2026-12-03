@@ -56,6 +56,25 @@ if (Test-Path $manifest) {
 Invoke-Flutter -Arguments @('pub', 'get')
 Invoke-Flutter -Arguments @('analyze')
 Invoke-Flutter -Arguments @('test')
+
+# The std-only Rust core is REQUIRED. Without it the old Dart routing
+# heuristic must never silently resume moving preexisting applications.
+$nativeCoreManifest = Join-Path $root 'native\spanpilot_core\Cargo.toml'
+if (-not (Test-Path $nativeCoreManifest)) {
+    throw 'SPANPILOT_NATIVE_CORE_SOURCE_MISSING'
+}
+if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
+    throw 'SPANPILOT_RUST_CARGO_REQUIRED'
+}
+Write-Host '[RUST] Verifying native process-gated window routing and shared frames...' -ForegroundColor Cyan
+& cargo test --manifest-path $nativeCoreManifest --release --target x86_64-pc-windows-msvc
+if ($LASTEXITCODE -ne 0) { throw 'SPANPILOT_CORE_TEST_FAILED' }
+& cargo build --manifest-path $nativeCoreManifest --release --target x86_64-pc-windows-msvc
+if ($LASTEXITCODE -ne 0) { throw 'SPANPILOT_CORE_BUILD_FAILED' }
+$nativeCoreDll = Join-Path $root 'native\spanpilot_core\target\x86_64-pc-windows-msvc\release\spanpilot_core.dll'
+if (-not (Test-Path $nativeCoreDll)) {
+    throw 'SPANPILOT_CORE_DLL_NOT_FOUND'
+}
 Invoke-Flutter -Arguments @('build', 'windows', '--release')
 
 $locations = @(
@@ -76,6 +95,8 @@ $backup = $PublishRoot + '.__backup_' + $PID
 if (Test-Path $staging) { Remove-Item -Recurse -Force $staging }
 New-Item -ItemType Directory -Force -Path $staging | Out-Null
 Copy-Item -Path (Join-Path $built '*') -Destination $staging -Recurse -Force
+Copy-Item -Path $nativeCoreDll -Destination $staging -Force
+Write-Host '[PASS] SPANPILOT_RUST_ROUTER_SHARED_FRAME_INCLUDED' -ForegroundColor Green
 # Optional Rust DXGI backend. Failure must NOT prevent the Windows/GDI
 # compatible Flutter application from being published. Cargo is only needed
 # for the GPU-accelerated capture mode, not for Flutter itself.
@@ -99,7 +120,7 @@ if ((Test-Path $nativeManifest) -and
     Write-Host '[NOTE] Cargo not installed: GDI fallback only.' -ForegroundColor Yellow
 }
 
-foreach ($required in @('DualScreenStudio_M3.exe','flutter_windows.dll','data')) {
+foreach ($required in @('DualScreenStudio_M3.exe','flutter_windows.dll','data','spanpilot_core.dll')) {
     if (-not (Test-Path (Join-Path $staging $required))) {
         throw ('Flutter output was incomplete, missing: ' + $required)
     }

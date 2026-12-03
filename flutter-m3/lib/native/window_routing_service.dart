@@ -4,10 +4,10 @@
 // injection, services, display-configuration changes, or drivers.
 import 'dart:async';
 import 'dart:isolate';
+import 'dart:io';
 
 import '../core/monitor.dart';
-import 'win32_api.dart';
-import 'window_router.dart';
+import 'native_window_router.dart';
 
 class WindowRoutingService {
   Isolate? _isolate;
@@ -33,7 +33,8 @@ class WindowRoutingService {
     ];
   }
 
-  Future<void> start(List<MonitorInfo> initialMonitors) async {
+  Future<void> start(List<MonitorInfo> initialMonitors,
+      {bool routeExisting = false}) async {
     if (_disposed) {
       throw StateError('Routing service already disposed');
     }
@@ -58,7 +59,7 @@ class WindowRoutingService {
       _isolate = await Isolate.spawn(
         _windowRouterIsolate,
         port.sendPort,
-        debugName: 'Windows async HWND router',
+        debugName: 'Rust process-creation window router',
       );
       final commands = await ready.future.timeout(
         const Duration(seconds: 5),
@@ -67,7 +68,10 @@ class WindowRoutingService {
         return;
       }
       _commands = commands;
-      updateMonitors(initialMonitors);
+      // Preserve the old API argument for caller compatibility. The Rust
+      // router never routes preexisting PIDs, regardless of this flag.
+      commands.send(['monitors', monitorSnapshot(initialMonitors),
+        routeExisting]);
     } catch (_) {
       dispose();
       rethrow;
@@ -100,32 +104,81 @@ class WindowRoutingService {
 }
 
 // Top-level function so Isolate.spawn works in Windows AOT release builds.
+// Native Rust only: no fallback to the old Dart HWND-appearance algorithm.
 void _windowRouterIsolate(SendPort output) {
   final port = ReceivePort();
   final displays = <MonitorInfo>[];
-  late final WindowRouter router;
-  try {
-    final api = Win32Api();
-    router = WindowRouter(
-      Win32WindowRouteBackend(api),
-      () => List<MonitorInfo>.unmodifiable(displays),
-    );
-  } catch (e) {
-    output.send(['error', e.toString()]);
+  final router = NativeWindowRouter.tryOpen();
+  if (router == null) {
+    output.send(['error',
+      'spanpilot_core.dll is missing or incompatible. '
+      'Auto-routing is disabled to prevent old windows being stolen.']);
     port.close();
     return;
   }
-  var started = false;
+
+  Timer? ticker;
+  var polling = false;
+  var lastLog = 0;
+
+  void recordNativeRouter(String message) {
+    try {
+      final root = Platform.environment['LOCALAPPDATA'];
+      if (root == null || root.isEmpty) return;
+      final file = File('$root\\DualScreenStudio\\native-router.log');
+      file.parent.createSync(recursive: true);
+      file.writeAsStringSync(
+        '${DateTime.now().toIso8601String()} | $message'
+        '${String.fromCharCode(10)}',
+        mode: FileMode.append,
+      );
+    } catch (_) {
+      // Diagnostics must never interrupt moving or rendering windows.
+    }
+  }
+
+  void tick() {
+    if (polling) return;
+    final primary = displays.where((m) => m.primary).firstOrNull;
+    final extension = displays.where((m) => !m.primary).firstOrNull;
+    if (primary == null || extension == null) return;
+    polling = true;
+    try {
+      // Rust uses immutable PROCESS CREATION TIME, not activation/HWND birth.
+      // Old MobaXterm/tray apps and old windows never become "new" after recall.
+      final count = router.poll(primary, extension);
+      final now = DateTime.now().millisecondsSinceEpoch;
+      if (count > 0 || now - lastLog > 10000) {
+        lastLog = now;
+        final stats = router.stats();
+        if (stats != null) {
+          recordNativeRouter(
+            'RUST_CORE | old_pid_skipped=${stats.oldSkipped} | '
+            'new_windows_moved=${stats.newMoved} | '
+            'own_windows_recovered=${stats.ownRecovered} | '
+            'unqueryable_pid=${stats.unqueryable}',
+          );
+        }
+      }
+    } catch (e) {
+      recordNativeRouter('ROUTER_ERROR | $e');
+      output.send(['poll_error', e.toString()]);
+    } finally {
+      polling = false;
+    }
+  }
+
   port.listen((dynamic message) {
     if (message is! List || message.isEmpty) {
       return;
     }
     if (message[0] == 'stop') {
+      ticker?.cancel();
       router.dispose();
       port.close();
       return;
     }
-    if (message[0] != 'monitors' || message.length != 2) {
+    if (message[0] != 'monitors' || message.length < 2) {
       return;
     }
     try {
@@ -143,12 +196,12 @@ void _windowRouterIsolate(SendPort output) {
               primary: entry['primary'] as bool,
             ),
         ]);
-      if (!started) {
-        started = true;
-        router.start();
-      }
-    } catch (_) {
-      // A malformed monitor snapshot cannot bring down the Flutter UI.
+      ticker ??= Timer.periodic(
+        const Duration(milliseconds: 950), (_) => tick(),
+      );
+      tick();
+    } catch (e) {
+      output.send(['poll_error', 'Monitor update rejected: $e']);
     }
   });
   output.send(['ready', port.sendPort]);
