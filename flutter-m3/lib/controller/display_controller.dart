@@ -429,7 +429,7 @@ class DisplayController extends DisplayModel {
       _windowRoutingEnabled = true;
       final routing = WindowRoutingService();
       _windowRouterService = routing;
-      unawaited(routing.start(_monitors).then((_) {
+      unawaited(routing.start(_monitors, routeExisting: false).then((_) {
         if (_closed || !identical(_windowRouterService, routing)) {
           routing.dispose();
         }
