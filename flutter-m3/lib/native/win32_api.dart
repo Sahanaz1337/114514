@@ -510,10 +510,15 @@ class Win32Api {
         }
       }
     } finally {
-      if (buttonHeld) {
-        _mouseEvent(up);
+      try {
+        if (buttonHeld) {
+          _mouseEvent(up);
+        }
+      } finally {
+        // If SendInput rejects the UP (e.g. UIPI), still restore the one
+        // physical system cursor instead of leaving it on the HDMI screen.
+        await _restoreCursor(original, finalPoint);
       }
-      await _restoreCursor(original, finalPoint);
     }
   }
 
