@@ -175,7 +175,9 @@ void _inputWorkerEntry(SendPort output) {
   }
 
   var queue = Future<void>.value();
-  var virtualMode = true;
+  // Safe replay mode preserves Flutter's mouse stream during the gesture.
+  // Real-time WM_MOUSE* background messages remain opt-in, not guaranteed.
+  var virtualMode = false;
   bool anyHeld() => virtual.isHeld || win.remoteButtonHeld;
   void releaseAll() {
     try {
