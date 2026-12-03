@@ -1,3 +1,43 @@
+# v0.6.2 稳定性候选：窗口一次性迁移、鼠标安全操作、图像 IPC 背压
+
+**目标：修复反馈中的“还是卡、虚拟鼠标坏了、旧软件重新呼出仍被强行搬到扩展屏”。保持 PR #1 的 Material 3 主界面布局、字体、卡片、玻璃收藏按钮和窗口控制位置不变。**
+
+## 修正后的行为边界
+
+- **已有窗口**：仅在 SpanPilot 第一次启动时，对当时已可见的普通软件窗口作**一次**自动迁移尝试。已最小化/托盘中的旧进程不会在之后恢复显示时突然被搬走。
+- **新启动的软件**：对首次观察到的新进程的合格窗口尝试迁移一次。窗口移动是异步的，失败不会无限重试，也不会因为用户随后手动拖回主屏被反复抢回。
+- **暂停后恢复路由**：主窗口 `Ctrl+Shift+R` 恢复时只监测之后的新进程，**不再次全量迁移当前已有窗口**。
+- **鼠标默认“稳定操作”**：在主屏预览中按住并移动时，虚拟箭头和路径只在本窗口渲染；松开后由独立 Win32 输入 isolate 使用系统真实光标快速重放点击/拖拽并尝试恢复原始光标。这样按住期间主屏不会因鼠标被强行传送到 HDMI 而丢失 PointerMove/PointerUp；**目标程序里的拖动不实时跟随，在松开时完成**，依赖权限的程序仍可能无法操作。
+- **实验实时消息**：在主控制台 `Ctrl+Shift+M` 切换到 `PostMessageW(WM_MOUSE...)` 实时消息模式；该模式不挪动系统光标，但部分 Qt、Raw Input、提权等程序可能忽略这些消息。不是独立 Windows 系统鼠标。
+- **截图背压**：子窗口接收新的 BGRA 帧时再 ACK 上一帧的生产；只有首页时依然按低帧率更新缩略图；如果子窗口断线，2.2 秒超时解除背压，防止画面线程永久停住。
+- **鼠标异常退出**：安全重放即使 UP 发送失败也会进入恢复物理光标的 finally；实验模式保留失败后重试状态；Esc/关闭窗口/捕获暂停等取消路径保留。
+- **原有快捷键**：`Ctrl+Shift+L` 实时捕获，`Ctrl+Shift+Q` 清晰/平衡画质，`Ctrl+Shift+R` 窗口路由，`Ctrl+Shift+M` 输入模式。
+- **用户态兼容性**：仍然不安装驱动、不修改注册表/扩展屏拓扑、不注入其他程序。无法保证对所有游戏/管理员权限软件后台实时输入有效。
+
+## Windows PowerShell 5.1（独立 worktree，避免覆盖已合并的 main）
+
+```powershell
+$ErrorActionPreference='Stop'
+$repo=Join-Path $env:USERPROFILE 'Downloads\114514-M3-MAIN'
+$work=Join-Path $env:USERPROFILE 'Downloads\SpanPilot-v062-QA'
+Set-Location $repo
+git remote set-url origin https://github.com/Sahanaz1337/SpanPilot.git
+git fetch origin fix/v062-stability-input-routing-20261203
+if($LASTEXITCODE -ne 0){throw 'FETCH_FAILED'}
+if(-not (Test-Path $work)){
+  git worktree add --detach $work origin/fix/v062-stability-input-routing-20261203
+  if($LASTEXITCODE -ne 0){throw 'WORKTREE_FAILED'}
+}
+Set-Location $work
+.\build-and-run-m3.cmd
+if($LASTEXITCODE -ne 0){throw 'BUILD_FAILED'}
+```
+
+## 仍需验收（严格阻塞 main 合并）
+
+本分支只完成 GitHub 源码修复与新增回归测试；**尚未**执行 Windows Flutter analyze、Flutter test、Windows Release、Rust DXGI 构建和双屏实机操作验证。单纯的代码/静态结构检查不代表软件已不卡或鼠标可用于所有应用。若运行仍卡，先确认 `%LOCALAPPDATA%\DualScreenStudio\capture-backend.log` 和 `capture-performance.log` 中的后端、有效 FPS、capture_avg_ms 及 ack_blocked。若仍为 GDI 兼容回退，必须优先评估 GPU 捕获/Flutter 纹理级渲染，不能盲目再调高 GDI FPS。
+
+---
 # v0.6.1 — 卡顿、虚拟鼠标拖拽及旧程序误迁移修复
 
 ## 真实行为
