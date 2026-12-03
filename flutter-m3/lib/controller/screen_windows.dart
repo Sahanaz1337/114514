@@ -90,7 +90,9 @@ class ScreenWindows {
         if (frame != null && frame.revision != args['revision']) ...{
           'width': frame.width,
           'height': frame.height,
-          'data': frame.data,
+          if (frame.data case final bytes?) 'data': bytes,
+          if (frame.sharedName case final name?) 'sharedName': name,
+          if (frame.nativeSequence case final seq?) 'nativeSequence': seq,
         },
       };
     }
