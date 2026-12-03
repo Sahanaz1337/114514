@@ -314,6 +314,46 @@ mod tests {
         assert!(1920u32.checked_mul(1080).unwrap() * 4 <= MAX_BGRA_BYTES as u32);
     }
     #[test]
+    fn create_write_read_and_close_local_windows_mapping() {
+        use std::time::{SystemTime, UNIX_EPOCH};
+        let epoch = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let name = format!("Local\\\\SpanPilotFrame_test_{}_{}", std::process::id(), epoch);
+        let utf16 = name.encode_utf16().collect::<Vec<u16>>();
+        let writer = unsafe { sp_frame_writer_new(utf16.as_ptr(), utf16.len() as u32) };
+        assert!(!writer.is_null(), "Windows mapping writer failed");
+        let reader = unsafe { sp_frame_reader_new(utf16.as_ptr(), utf16.len() as u32) };
+        assert!(!reader.is_null(), "Windows mapping reader failed");
+
+        let pixels = [0x5au8; 16];
+        let revision = unsafe { sp_frame_write(writer, pixels.as_ptr(), 2, 2) };
+        assert!(revision > 0);
+        let mut decoded = [0u8; 16];
+        let (mut width, mut height, mut sequence) = (0u32, 0u32, 0u64);
+        let result = unsafe {
+            sp_frame_read(
+                reader, decoded.as_mut_ptr(), decoded.len() as u32,
+                &mut width, &mut height, &mut sequence,
+            )
+        };
+        assert_eq!(result, 16);
+        assert_eq!((width, height, sequence), (2, 2, revision));
+        assert_eq!(decoded, pixels);
+        assert_eq!(
+            unsafe {
+                sp_frame_read(
+                    reader, decoded.as_mut_ptr(), decoded.len() as u32,
+                    &mut width, &mut height, &mut sequence,
+                )
+            },
+            0,
+        );
+        unsafe {
+            sp_frame_free(reader);
+            sp_frame_free(writer);
+        }
+    }
+
+    #[test]
     fn channel_names_refuse_unrelated_kernel_objects() {
         let legitimate = "Local\\SpanPilotFrame_101_abc_HDMI";
         let wrong = "Global\\SpanPilotFrame_101_abc_HDMI";
