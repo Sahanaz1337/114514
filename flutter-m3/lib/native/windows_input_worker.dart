@@ -4,6 +4,7 @@ import 'dart:isolate';
 import '../core/monitor.dart';
 import 'win32_api.dart';
 import 'win32_message_mouse.dart';
+import 'native_titlebar_drag.dart';
 
 /// Moves native mouse input away from Flutter's UI isolate.
 ///
@@ -165,9 +166,11 @@ void _inputWorkerEntry(SendPort output) {
   final commands = ReceivePort();
   late final Win32Api win;
   late final Win32MessageMouse virtual;
+  NativeTitlebarDrag? nativeDrag;
   try {
     win = Win32Api();
     virtual = Win32MessageMouse(win);
+    nativeDrag = NativeTitlebarDrag.tryOpen();
   } catch (e) {
     output.send(['fatal', e.toString()]);
     commands.close();
@@ -175,45 +178,64 @@ void _inputWorkerEntry(SendPort output) {
   }
 
   var queue = Future<void>.value();
-  // Safe replay mode preserves Flutter's mouse stream during the gesture.
-  // Real-time WM_MOUSE* background messages remain opt-in, not guaranteed.
-  var virtualMode = false;
-  bool anyHeld() => virtual.isHeld || win.remoteButtonHeld;
+  var virtualMode = false; // Native titlebar/live local pointer by default.
+  var safePoints = <DesktopPoint>[];
+  var safeButtons = 0;
+  var titlebarActive = false;
+  var lastHeartbeat = DateTime.now();
+  var pressedAt = DateTime.now();
+
+  bool anyHeld() =>
+      safePoints.isNotEmpty || virtual.isHeld || win.remoteButtonHeld;
+
   void releaseAll() {
+    safePoints.clear();
+    safeButtons = 0;
+    titlebarActive = false;
+    nativeDrag?.end();
     try {
       virtual.cancel();
     } finally {
-      // A closed/privileged target may reject the posted UP. Still release
-      // any physical SendInput state held by the compatibility backend.
+      // A target may reject WM_BUTTONUP, but never strand a real OS button.
       win.remoteCancel();
     }
   }
 
-  var lastHeartbeat = DateTime.now();
-  var pressedAt = DateTime.now();
+  void appendSafe(DesktopPoint point) {
+    if (safePoints.isEmpty) return;
+    final last = safePoints.last;
+    if (last.x == point.x && last.y == point.y) return;
+    if (safePoints.length >= 80) {
+      // Keep the initial anchor and latest samples, without unbounded memory.
+      safePoints.removeAt(1);
+    }
+    safePoints.add(point);
+  }
+
   final watchdog = Timer.periodic(const Duration(milliseconds: 300), (_) {
     final now = DateTime.now();
     if (anyHeld() &&
-        (now.difference(lastHeartbeat) > const Duration(milliseconds: 1600) ||
-         now.difference(pressedAt) > const Duration(seconds: 15))) {
+        (now.difference(lastHeartbeat) >
+             const Duration(milliseconds: 1800) ||
+         now.difference(pressedAt) > const Duration(seconds: 30))) {
       try {
         releaseAll();
       } catch (_) {
-        // Watchdog must remain alive after a single failed release.
+        // Best-effort retries on the next watchdog tick.
       }
     }
   });
+
   commands.listen((dynamic message) {
-    if (message is! List || message.isEmpty) {
-      return;
-    }
+    if (message is! List || message.isEmpty) return;
     if (message[0] == 'stop') {
       watchdog.cancel();
       try {
         releaseAll();
       } catch (_) {
-        // Ensure shutdown continues even if a window vanished.
+        // Continue shutdown even when a target window vanished.
       }
+      nativeDrag?.dispose();
       commands.close();
       return;
     }
@@ -221,33 +243,25 @@ void _inputWorkerEntry(SendPort output) {
       lastHeartbeat = DateTime.now();
       return;
     }
-    if (message.length < 2 || message[1] is! int) {
-      return;
-    }
+    if (message.length < 2 || message[1] is! int) return;
     final id = message[1] as int;
     queue = queue.then<void>((_) async {
       try {
         switch (message[0]) {
           case 'gesture':
-            final path = (message[2] as List<dynamic>)
-                .map((dynamic pair) {
-                  final coords = pair as List<dynamic>;
-                  return DesktopPoint(coords[0] as int, coords[1] as int);
-                }).toList();
-            if (path.isEmpty) {
-              throw StateError('Empty remote gesture');
-            }
+            final path = (message[2] as List<dynamic>).map((dynamic pair) {
+              final coords = pair as List<dynamic>;
+              return DesktopPoint(coords[0] as int, coords[1] as int);
+            }).toList();
+            if (path.isEmpty) throw StateError('Empty remote gesture');
             final buttons = message[3] as int;
             if (virtualMode) {
-              // Legacy screenAction must honor the selected virtual mode;
-              // it must never silently teleport the shared system cursor.
               virtual.begin(path.first, buttons);
               try {
                 for (final point in path.skip(1)) {
                   virtual.move(point);
                 }
               } finally {
-                // A rejected UP retains the hold for the watchdog to retry.
                 virtual.end(path.last);
               }
             } else {
@@ -265,10 +279,17 @@ void _inputWorkerEntry(SendPort output) {
             final xy = message[2] as List<dynamic>;
             final point = DesktopPoint(xy[0] as int, xy[1] as int);
             final buttons = message[3] as int;
+            releaseAll();
             if (virtualMode) {
               virtual.begin(point, buttons);
             } else {
-              win.remoteBegin(point, buttons);
+              // Crucial: NO SetCursorPos, SendInput or PostMessage while
+              // tracking the initial press in the primary-monitor preview.
+              safePoints = [point];
+              safeButtons = buttons;
+              // Native Rust moves only the actual titlebar HWND in real time.
+              titlebarActive =
+                  (buttons & 1) != 0 && (nativeDrag?.begin(point) ?? false);
             }
             pressedAt = DateTime.now();
             lastHeartbeat = pressedAt;
@@ -278,15 +299,38 @@ void _inputWorkerEntry(SendPort output) {
             if (virtualMode) {
               virtual.move(point);
             } else {
-              win.remoteMove(point);
+              appendSafe(point);
+              if (titlebarActive) {
+                nativeDrag?.move(point);
+              }
             }
           case 'end':
             final xy = message[2] as List<dynamic>;
             final point = DesktopPoint(xy[0] as int, xy[1] as int);
             if (virtualMode) {
               virtual.end(point);
-            } else {
-              await win.remoteEnd(point);
+            } else if (safePoints.isNotEmpty) {
+              appendSafe(point);
+              final path = List<DesktopPoint>.of(safePoints);
+              final buttons = safeButtons;
+              safePoints.clear();
+              safeButtons = 0;
+              if (titlebarActive) {
+                titlebarActive = false;
+                try {
+                  nativeDrag?.move(point);
+                } finally {
+                  nativeDrag?.end();
+                }
+              } else {
+                // Only non-titlebar content needs a real cursor replay, and
+                // only AFTER Flutter has received the physical pointer-up.
+                final first = path.first;
+                final dx = point.x - first.x;
+                final dy = point.y - first.y;
+                final isClick = dx * dx + dy * dy < 81;
+                await win.clickOrDrag(isClick ? [point] : path, buttons);
+              }
             }
           case 'cancel':
             releaseAll();
