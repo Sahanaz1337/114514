@@ -22,6 +22,10 @@ class DisplayController extends DisplayModel {
   Timer? _screenPoll;
   final Map<String, ui.Image> _frames = {};
   final Map<String, ScreenFrame> _captureFrames = {};
+  // At most one native frame may be outstanding for a live child. Wait for
+  // its screenState request before asking the capture isolate for more pixels.
+  final Map<String, int> _pendingChildFrameRevisions = {};
+  final Map<String, int> _pendingChildFrameSinceMs = {};
   final Map<String, int> _childPreviewActiveUntil = {};
   final Map<String, int> _childPriorityPulseMs = {};
   int _frameRevision = 0;
@@ -85,8 +89,33 @@ class DisplayController extends DisplayModel {
       _childPreviewActiveUntil.remove(monitorId);
       _childPriorityPulseMs.remove(monitorId);
       _worker?.markInteractiveMonitor(monitorId, false);
+      _releasePendingChildFrame(monitorId);
     }
   }
+
+  @override
+  void markInteractiveFrameDelivered(String monitorId, int revision) {
+    if (_pendingChildFrameRevisions[monitorId] != revision) return;
+    _releasePendingChildFrame(monitorId);
+  }
+
+  void _releasePendingChildFrame(String id) {
+    if (_pendingChildFrameRevisions.remove(id) == null) return;
+    _pendingChildFrameSinceMs.remove(id);
+    _worker?.acknowledge(id);
+  }
+
+  void _releaseStaleChildFrames() {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    for (final entry in _pendingChildFrameSinceMs.entries.toList()) {
+      // A child may close/crash while decoding. The capture isolate must not
+      // become permanently stuck waiting for its next screenState request.
+      if (now - entry.value >= 2200) {
+        _releasePendingChildFrame(entry.key);
+      }
+    }
+  }
+
   @override
   String? issueFor(String id) => _errors[id];
   @override
@@ -166,6 +195,7 @@ class DisplayController extends DisplayModel {
       _configureCapture();
       _screenPoll = Timer.periodic(const Duration(seconds: 2), (_) {
         if (_closed) return;
+        _releaseStaleChildFrames();
         _refreshMonitors();
         _updateProtection();
       });
@@ -263,6 +293,8 @@ class DisplayController extends DisplayModel {
     }
     switch (event) {
       case CaptureFailure(:final monitorId, :final message):
+        _pendingChildFrameRevisions.remove(monitorId);
+        _pendingChildFrameSinceMs.remove(monitorId);
         _errors[monitorId] = message;
         notifyListeners();
       case CaptureFrame(:final monitorId, :final width, :final height, :final data):
@@ -289,9 +321,11 @@ class DisplayController extends DisplayModel {
         );
         final now = DateTime.now().millisecondsSinceEpoch;
         if (now < (_childPreviewActiveUntil[monitorId] ?? 0)) {
-          // A separate child already decodes this exact frame. Keep the
-          // dashboard's last thumbnail instead of decoding it twice.
-          _worker?.acknowledge(monitorId);
+          // Child preview decodes this frame. Do not keep generating BGRA
+          // buffers faster than the child window can request/decode them.
+          // Host returns ACK upon delivering this revision via screenState.
+          _pendingChildFrameRevisions[monitorId] = _frameRevision;
+          _pendingChildFrameSinceMs[monitorId] = now;
           return;
         }
         final previous = _lastThumbnailDecodeMs[monitorId];
@@ -442,6 +476,8 @@ class DisplayController extends DisplayModel {
       _lastThumbnailDecodeMs.clear();
       _childPreviewActiveUntil.clear();
       _childPriorityPulseMs.clear();
+      _pendingChildFrameRevisions.clear();
+      _pendingChildFrameSinceMs.clear();
       for (final monitor in _monitors) {
         _frameEpoch[monitor.id] = (_frameEpoch[monitor.id] ?? 0) + 1;
       }
@@ -563,6 +599,8 @@ class DisplayController extends DisplayModel {
     _lastThumbnailDecodeMs.clear();
     _childPreviewActiveUntil.clear();
     _childPriorityPulseMs.clear();
+    _pendingChildFrameRevisions.clear();
+    _pendingChildFrameSinceMs.clear();
     super.dispose();
   }
 }
