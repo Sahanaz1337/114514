@@ -53,7 +53,9 @@ class DisplayController extends DisplayModel {
   // The previous 4 FPS default was visibly laggy; safe capture stays opt-in.
   int _fps = 16;
   bool _highQuality = true;
-  bool _virtualMessageInputEnabled = true;
+  // Safe default: keep the preview cursor local; replay clicks/drag after up.
+  // Live WM_MOUSE* messages are opt-in because some desktop apps ignore them.
+  bool _virtualMessageInputEnabled = false;
   PreviewLayout _layout = PreviewLayout.overview;
   // Windows exposes one shared cursor. Queue gestures so a second click cannot
   // interleave with a previous delayed cursor restoration / drag replay.
