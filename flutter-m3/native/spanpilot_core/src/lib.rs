@@ -12,3 +12,9 @@ mod windows;
 
 #[cfg(target_os = "windows")]
 pub use windows::*;
+
+#[cfg(target_os = "windows")]
+mod frame;
+
+#[cfg(target_os = "windows")]
+pub use frame::*;
