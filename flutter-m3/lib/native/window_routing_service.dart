@@ -6,8 +6,7 @@ import 'dart:async';
 import 'dart:isolate';
 
 import '../core/monitor.dart';
-import 'win32_api.dart';
-import 'window_router.dart';
+import 'native_window_router.dart';
 
 class WindowRoutingService {
   Isolate? _isolate;
@@ -34,7 +33,7 @@ class WindowRoutingService {
   }
 
   Future<void> start(List<MonitorInfo> initialMonitors,
-      {bool routeExisting = true}) async {
+      {bool routeExisting = false}) async {
     if (_disposed) {
       throw StateError('Routing service already disposed');
     }
@@ -59,7 +58,7 @@ class WindowRoutingService {
       _isolate = await Isolate.spawn(
         _windowRouterIsolate,
         port.sendPort,
-        debugName: 'Windows async HWND router',
+        debugName: 'Rust process-creation window router',
       );
       final commands = await ready.future.timeout(
         const Duration(seconds: 5),
@@ -68,8 +67,8 @@ class WindowRoutingService {
         return;
       }
       _commands = commands;
-      // Only a genuine first app start routes existing windows. Resuming
-      // Ctrl+Shift+R must never re-grab windows the user moved back.
+      // Preserve the old API argument for caller compatibility. The Rust
+      // router never routes preexisting PIDs, regardless of this flag.
       commands.send(['monitors', monitorSnapshot(initialMonitors),
         routeExisting]);
     } catch (_) {
@@ -104,27 +103,45 @@ class WindowRoutingService {
 }
 
 // Top-level function so Isolate.spawn works in Windows AOT release builds.
+// Native Rust only: no fallback to the old Dart HWND-appearance algorithm.
 void _windowRouterIsolate(SendPort output) {
   final port = ReceivePort();
   final displays = <MonitorInfo>[];
-  late final WindowRouter router;
-  try {
-    final api = Win32Api();
-    router = WindowRouter(
-      Win32WindowRouteBackend(api),
-      () => List<MonitorInfo>.unmodifiable(displays),
-    );
-  } catch (e) {
-    output.send(['error', e.toString()]);
+  final router = NativeWindowRouter.tryOpen();
+  if (router == null) {
+    output.send(['error',
+      'spanpilot_core.dll is missing or incompatible. '
+      'Auto-routing is disabled to prevent old windows being stolen.']);
     port.close();
     return;
   }
-  var started = false;
+
+  Timer? ticker;
+  var polling = false;
+
+  void tick() {
+    if (polling) return;
+    final primary = displays.where((m) => m.primary).firstOrNull;
+    final extension = displays.where((m) => !m.primary).firstOrNull;
+    if (primary == null || extension == null) return;
+    polling = true;
+    try {
+      // Rust uses immutable PROCESS CREATION TIME, not activation/HWND birth.
+      // Old MobaXterm/tray apps and old windows never become "new" after recall.
+      router.poll(primary, extension);
+    } catch (e) {
+      output.send(['poll_error', e.toString()]);
+    } finally {
+      polling = false;
+    }
+  }
+
   port.listen((dynamic message) {
     if (message is! List || message.isEmpty) {
       return;
     }
     if (message[0] == 'stop') {
+      ticker?.cancel();
       router.dispose();
       port.close();
       return;
@@ -147,16 +164,12 @@ void _windowRouterIsolate(SendPort output) {
               primary: entry['primary'] as bool,
             ),
         ]);
-      if (!started) {
-        started = true;
-        final routeExisting =
-            message.length >= 3 && message[2] is bool
-                ? message[2] as bool
-                : false;
-        router.start(routeExisting: routeExisting);
-      }
-    } catch (_) {
-      // A malformed monitor snapshot cannot bring down the Flutter UI.
+      ticker ??= Timer.periodic(
+        const Duration(milliseconds: 950), (_) => tick(),
+      );
+      tick();
+    } catch (e) {
+      output.send(['poll_error', 'Monitor update rejected: $e']);
     }
   });
   output.send(['ready', port.sendPort]);
