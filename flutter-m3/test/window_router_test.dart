@@ -237,6 +237,23 @@ void main() {
     expect(fake.moves, [(20, 'HDMI')]);
   });
 
+  test('resuming router does not relocate existing foreground windows', () {
+    final fake = FakeWindowBackend()
+      ..add(10, 42, const DesktopRect(50, 50, 800, 600))
+      ..add(55, 900, const DesktopRect(200, 200, 900, 650));
+    final router = WindowRouter(fake, () => [primary, secondary])
+      ..start(routeExisting: false);
+    addTearDown(router.dispose);
+    expect(fake.moves, isEmpty);
+    router.scan();
+    expect(fake.moves, isEmpty);
+
+    // A genuinely fresh PID is still relocated once.
+    fake.add(65, 901, const DesktopRect(300, 300, 1000, 700));
+    router.scan();
+    expect(fake.moves, [(65, 'HDMI')]);
+  });
+
   test('Failed own-window moves are retried with a bounded backoff', () {
     final fake = FakeWindowBackend()
       ..allowMove = false
