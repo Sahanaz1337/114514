@@ -609,6 +609,8 @@ class Win32GdiCaptureSession implements CaptureSource {
   int bitmap = 0;
   int oldBitmap = 0;
   late final Pointer<Uint8> pixels;
+  @override
+  Pointer<Uint8> get nativePixels => pixels;
   bool disposed = false;
 
   @override
