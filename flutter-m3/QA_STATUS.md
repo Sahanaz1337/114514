@@ -1,3 +1,25 @@
+# QA 门槛：v0.6.2 反馈专项修复（2026-12-03）
+
+| 验收项 | 本轮代码 | 是否已在 Windows 实机通过 |
+|---|---|---|
+| 启动时旧的可见窗口只自动迁移一次 | WindowRouter 每 HWND 第一次只尝试一次 | 未验收 |
+| 用户手动把窗口移回主屏时不抢回 | 外部路由命中后立即标记完成 | 未验收 |
+| Ctrl+Shift+R 暂停恢复不重新迁移旧窗口 | routeExisting:false 跨 isolate 传递 | 未验收 |
+| 新启动真正不同 PID 的应用进入扩展屏 | 新 PID 首次可见窗口继续路由 | 未验收 |
+| 默认鼠标在主屏预览里保持可移动 | 默认安全模式不在 PointerDown 传送真实 Windows 光标 | 未验收 |
+| 普通点击和拖拽在松开时执行 | 非实时安全回放，Win32 输入后台 isolate | 未验收 |
+| 实验性即时 WM_MOUSE 模式 | Ctrl+Shift+M 显式选择；依赖目标窗口支持 | 未验收 |
+| 物理光标发生输入错误时仍恢复 | clickOrDrag 使用嵌套 finally | 未验收 |
+| 对操作子窗口的 BGRA 生产按消费速率限流 | ChildFrameGate ACK / 2.2 秒异常恢复 | 未验收 |
+| 原 M3 主界面布局和 LiquidGlass 外观 | 不修改主页面、主题或收藏卡片 | 哈希待复核 |
+| Rust DXGI 是否真实启用 | 保留 RUST_DXGI_DLL_INCLUDED 与 capture-backend.log | 未验收 |
+| Flutter analyze/test、Windows x64 Release | Windows 需要执行、不能冒充 PASS | 未验收 |
+| 长时 30 分钟 HDMI、MobaXterm、原生鼠标以及 GC/GPU 压力 | 未执行 | 未验收 |
+
+结论：本次是可验证的稳定性候选分支，**不是已经完成实机验收的发行版**。默认安全回放的拖拽目标只有在松键后响应；如果用户要求真正独立的硬件级第二鼠标且所有 Windows 程序实时拖拽，当前零驱动/零注入的架构不能保证。
+
+---
+
 # QA：v0.6.1 鼠标拖动 / 新旧窗口判定 / 截图卡顿（2026-12-02）
 
 | 验收维度 | 状态 | 证据/限制 |
