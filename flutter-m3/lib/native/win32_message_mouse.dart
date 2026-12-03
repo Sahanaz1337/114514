@@ -20,6 +20,67 @@ typedef _ScreenToClientNative = Int32 Function(IntPtr, Pointer<WinPoint>);
 typedef _PostMessageNative = Int32 Function(IntPtr, Uint32, IntPtr, IntPtr);
 typedef _IsWindowNative = Int32 Function(IntPtr);
 
+/// Retains an outstanding posted button-down until a button-up is accepted
+/// into the target's message queue. A rejected post leaves state intact for
+/// watchdog retries. This class does not itself call Win32 APIs.
+class VirtualMouseHoldState {
+  int _handle = 0;
+  int _buttons = 0;
+  DesktopPoint? _lastPoint;
+
+  bool get isHeld => _handle != 0;
+  int get handle => _handle;
+  int get buttons => _buttons;
+  DesktopPoint? get lastPoint => _lastPoint;
+
+  void begin(int handle, int buttons, DesktopPoint point) {
+    if (handle == 0 || buttons == 0 || isHeld) {
+      throw StateError('Invalid virtual mouse hold transition');
+    }
+    _handle = handle;
+    _buttons = buttons;
+    _lastPoint = point;
+  }
+
+  void move(DesktopPoint point) {
+    if (isHeld) _lastPoint = point;
+  }
+
+  void release(
+    DesktopPoint point,
+    void Function(int handle, int buttons, DesktopPoint at) postUp, {
+    required bool targetExists,
+  }) {
+    if (!isHeld) return;
+    _lastPoint = point;
+    // Posting can fail under UIPI or if the target's message queue rejects
+    // it. Only clear the hold if the post succeeds or the HWND is gone.
+    if (targetExists) {
+      postUp(_handle, _buttons, point);
+    }
+    _clear();
+  }
+
+  void cancel(
+    void Function(int handle, int buttons, DesktopPoint at) postUp, {
+    required bool targetExists,
+  }) {
+    if (!isHeld) return;
+    final point = _lastPoint;
+    if (point == null) {
+      _clear();
+      return;
+    }
+    release(point, postUp, targetExists: targetExists);
+  }
+
+  void _clear() {
+    _handle = 0;
+    _buttons = 0;
+    _lastPoint = null;
+  }
+}
+
 class Win32MessageMouse {
   Win32MessageMouse(this.api) {
     if (!Platform.isWindows) {
@@ -42,11 +103,9 @@ class Win32MessageMouse {
   late final int Function(int, int, int, int) _postMessage;
   late final int Function(int) _isWindow;
 
-  int _heldHandle = 0;
-  int _heldButton = 0;
-  DesktopPoint? _lastPoint;
+  final VirtualMouseHoldState _hold = VirtualMouseHoldState();
 
-  bool get isHeld => _heldHandle != 0;
+  bool get isHeld => _hold.isHeld;
 
   static const _wmMove = 0x0200;
   static const _wmWheel = 0x020a;
@@ -133,25 +192,22 @@ class Win32MessageMouse {
     cancel();
     final hwnd = _targetAt(point);
     _post(hwnd, downMessage(buttons), flags(buttons), point);
-    _heldHandle = hwnd;
-    _heldButton = buttons;
-    _lastPoint = point;
+    _hold.begin(hwnd, buttons, point);
   }
 
   void move(DesktopPoint point) {
     if (!isHeld) return;
-    _post(_heldHandle, _wmMove, flags(_heldButton), point);
-    _lastPoint = point;
+    _post(_hold.handle, _wmMove, flags(_hold.buttons), point);
+    _hold.move(point);
   }
 
   void end(DesktopPoint point) {
     if (!isHeld) return;
-    final hwnd = _heldHandle;
-    final buttons = _heldButton;
-    _heldHandle = 0;
-    _heldButton = 0;
-    _lastPoint = null;
-    _post(hwnd, upMessage(buttons), 0, point);
+    _hold.release(
+      point,
+      (hwnd, buttons, at) => _post(hwnd, upMessage(buttons), 0, at),
+      targetExists: _isWindow(_hold.handle) != 0,
+    );
   }
 
   void wheel(DesktopPoint point, double deltaY) {
@@ -168,14 +224,9 @@ class Win32MessageMouse {
 
   void cancel() {
     if (!isHeld) return;
-    final hwnd = _heldHandle;
-    final buttons = _heldButton;
-    final point = _lastPoint;
-    _heldHandle = 0;
-    _heldButton = 0;
-    _lastPoint = null;
-    if (point != null && _isWindow(hwnd) != 0) {
-      _post(hwnd, upMessage(buttons), 0, point);
-    }
+    _hold.cancel(
+      (hwnd, buttons, at) => _post(hwnd, upMessage(buttons), 0, at),
+      targetExists: _isWindow(_hold.handle) != 0,
+    );
   }
 }
