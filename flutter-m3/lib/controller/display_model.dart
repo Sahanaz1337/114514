@@ -36,6 +36,9 @@ abstract class DisplayModel extends ChangeNotifier {
   ScreenFrame? captureFrameFor(String id) => null;
   // A separate interactive child should own frame decoding while it is open.
   void markInteractiveWindow(String monitorId, bool active) {}
+  // A child window asks for a specific raw BGRA revision. This gates the
+  // native worker until the child has actually requested the previous frame.
+  void markInteractiveFrameDelivered(String monitorId, int revision) {}
   String? issueFor(String id);
   Future<void> start();
   void chooseMonitor(String id);
