@@ -81,6 +81,8 @@ class DxgiCaptureSession implements CaptureSource {
   final int height;
   final int _capacity;
   final Pointer<Uint8> _pixels;
+  @override
+  Pointer<Uint8> get nativePixels => _pixels;
   bool _disposed = false;
 
   static bool get available => _DxgiLibrary.maybeLoad() != null;
