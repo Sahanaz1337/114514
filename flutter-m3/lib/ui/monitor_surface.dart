@@ -73,9 +73,22 @@ class _MonitorSurfaceState extends State<MonitorSurface> {
   @override
   void didUpdateWidget(covariant MonitorSurface oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (!widget.enabled && oldWidget.enabled && _pointerId != null) {
-      widget.onCancel?.call();
-      _clearDrag();
+    final wasStreaming = oldWidget.onPress != null &&
+        oldWidget.onDrag != null && oldWidget.onRelease != null;
+    // If the host switches input modes mid-press, neither an old WM hold nor
+    // an in-progress local replay may leak into the new mode.
+    if (_pointerId != null &&
+        ((!widget.enabled && oldWidget.enabled) ||
+            wasStreaming != _streaming)) {
+      oldWidget.onCancel?.call();
+      _holdTimer?.cancel();
+      _holdTimer = null;
+      _pointerId = null;
+      _pressedButtons = 0;
+      _lastRemotePoint = null;
+      _dragPath.clear();
+      _dragVisual.clear();
+      // didUpdateWidget already schedules a rebuild; no extra setState.
     }
   }
 
