@@ -126,8 +126,8 @@ class _MaterialDualScreenAppState extends State<MaterialDualScreenApp> {
       );
       enabled = widget.displays.virtualMessageInputEnabled;
       message = enabled
-          ? '虚拟输入：主屏指针不再跳往扩展屏（部分应用可能不响应）'
-          : '兼容输入：使用 Windows 共享光标（可能中断拖拽）';
+          ? '实验实时模式：窗口消息可能被部分应用忽略'
+          : '稳定操作模式：主屏跟踪，松开后执行点击或拖拽';
     } else if (isQuality) {
       widget.displays.setHighQuality(!widget.displays.highQuality);
       enabled = widget.displays.highQuality;
