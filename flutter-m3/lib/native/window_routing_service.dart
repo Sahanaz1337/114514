@@ -33,7 +33,8 @@ class WindowRoutingService {
     ];
   }
 
-  Future<void> start(List<MonitorInfo> initialMonitors) async {
+  Future<void> start(List<MonitorInfo> initialMonitors,
+      {bool routeExisting = true}) async {
     if (_disposed) {
       throw StateError('Routing service already disposed');
     }
@@ -67,7 +68,10 @@ class WindowRoutingService {
         return;
       }
       _commands = commands;
-      updateMonitors(initialMonitors);
+      // Only a genuine first app start routes existing windows. Resuming
+      // Ctrl+Shift+R must never re-grab windows the user moved back.
+      commands.send(['monitors', monitorSnapshot(initialMonitors),
+        routeExisting]);
     } catch (_) {
       dispose();
       rethrow;
@@ -125,7 +129,7 @@ void _windowRouterIsolate(SendPort output) {
       port.close();
       return;
     }
-    if (message[0] != 'monitors' || message.length != 2) {
+    if (message[0] != 'monitors' || message.length < 2) {
       return;
     }
     try {
@@ -145,7 +149,11 @@ void _windowRouterIsolate(SendPort output) {
         ]);
       if (!started) {
         started = true;
-        router.start();
+        final routeExisting =
+            message.length >= 3 && message[2] is bool
+                ? message[2] as bool
+                : false;
+        router.start(routeExisting: routeExisting);
       }
     } catch (_) {
       // A malformed monitor snapshot cannot bring down the Flutter UI.
